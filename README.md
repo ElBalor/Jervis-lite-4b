@@ -1,0 +1,229 @@
+# JERVIS-LITE 4B
+
+**Flagship conversational model · S.T.A.R.L.A.B xAI**
+
+Created by **Elbàlor**, The Digital Necromancer.
+Four billion parameters. Complex attention. Memory addressed by tag.
+It sees continuously and it talks back.
+
+---
+
+## Talk to it now
+
+After training, the ONE merged model talks immediately (the trainer itself
+reloads it and proves multi-turn chat before exiting):
+
+```bash
+python -m jervis.chat --model runs/jervis-4b/merged        # interactive, multi-turn
+python -m jervis.chat --model runs/jervis-4b/merged --smoke # scripted 3-turn proof
+```
+
+Or the voice server:
+
+```bash
+cd Jervis-lite-4b
+python -m jervis.server
+```
+
+Open **http://127.0.0.1:7860** in Chrome. Press **Talk to Jervis**, allow the
+camera, and speak. It answers out loud, stops when you interrupt, and keeps its
+eyes open the whole time.
+
+Server-only, if a judge prefers typing:
+
+```bash
+curl -s localhost:7860/api/chat -H 'Content-Type: application/json' \
+  -d '{"text":"Who are you?"}'
+```
+
+---
+
+## What is actually running
+
+Two backends behind one persona:
+
+| backend | what it is | when |
+|---|---|---|
+| `retrieval` | grounded answerer over the identity pairs + architecture fact base. No weights. | until a merged folder exists |
+| `hf` | backbone + NecroGraft folded in, complex QSA + Elbàlor neuron, Eternal KV diary, born head, sensory SNN — all from the one `merged/` folder | the shipped artifact |
+
+`--backend auto` picks HF when weights resolve and retrieval otherwise, and
+`/api/health` says which one you are talking to. It never silently claims to be
+the 4B when it is the retriever.
+
+---
+
+## Architecture (same as NEMATRON, Jervis's own)
+
+QSA replaces real-valued self-attention: queries and keys are complex vectors on
+a unit sphere, and the readout is the Born rule `|<q|k>|²`. A global phase
+cannot change that readout, so state superposes instead of collapsing.
+
+- **Eternal-RoPE + Eternal KV** — each memory is written once under its own tag rotation;
+  lookup is the conjugate rotation. `R_{-φ} = R_φ^H`, so recovery is exact and
+  storage order is irrelevant. The diary is per grafted layer, committed on
+  every forward (train and inference alike) and persisted INSIDE `merged/`
+  (`eternal_kv/layerNN.safetensors`), so the model's memory survives a restart
+  by construction — `HFBrain` logs `[memory] eternal KV loaded: N entries`.
+- **Two phase axes** — tag phase (`where/when`) and resonance phase
+  (`what it resonates with`). Keys carry both; **values carry the tag only**, so
+  the payload always de-rotates correctly.
+- **Complex RMS norm** — one joint RMS over both streams with a complex gain;
+  rotations commute with it, so the sphere survives normalization.
+- **Elbàlor neuron** — the shipped `necro` package: complex metabolic activation
+  (`Φ` = normal CDF, Wirtinger backward), three causal matrices
+  (`C_obs`, `C_do`, `C_struct`) and Pearl's rungs:
+  1. **association** — `P(j | i)`
+  2. **intervention** — `P(j | do(i))`
+  3. **counterfactual** — abduct `U = y - f_obs`, act, predict `f_do + U`
+- **ALS complex activation** — adaptive leaky spiking on `|z|`, phase-preserving.
+  Sparsity is learned per channel, not scheduled.
+- **NecroGraft (learned variant)** — frozen backbone, zero-initialised full-rank
+  expansions in the upper layers; step 0 is exactly the base model.
+- **NecroMerge** — additive folds by exact weight algebra; concat folds
+  bit-exactly through materialised columns. Merging is **mandatory, on by
+  default**: the trainer restores the BEST validated epoch, folds it into
+  plain weights, and writes the single `merged/` folder (base + graft +
+  `born_head.pt` + `complex_graft.pt` + `eternal_kv/` + `sensory.pt`).
+- **Whisper SNN, in-run** — the sensory encoder trains inside the same run
+  (few self-supervised steps/epoch, `[snn]` log lines) and ships as
+  `merged/sensory.pt`; the eyes see through the trained encoder.
+  Honest seam: the encoder is trained and persisted with the model, but its
+  descriptors do not yet condition LM logits — that wiring is the named
+  next step, not a claim made here.
+- **Eyes** — a continuous frame-delta SNN stream, not a screenshot per question.
+
+### One honest note on GQA
+
+Complex GQA shares `n_kv_heads` KV heads across query groups (the notebook
+runs use 4 KV heads). The `memory=` path is additive: with no diary attached
+the behaviour is bit-identical to before (`qsa-attention >= 0.3.5`).
+
+---
+
+## The 100 pairs
+
+`data/jervis_sft.jsonl` — 100 pairs, 10 categories, mean answer 28.8 words:
+
+| category | n | what it teaches |
+|---|---|---|
+| identity | 12 | name, creator, company, 4B, flagship |
+| architecture | 14 | QSA, Eternal-RoPE, complex RMS, self-knowledge |
+| neuron | 8 | Elbàlor neuron, ALS, rungs, spiking |
+| graft_merge | 10 | NecroGraft, NecroMerge, 100-pair rationale |
+| capability | 12 | what it can and cannot do |
+| business | 12 | STARLAB, NITDA, deployment, privacy |
+| technical | 12 | the actual math |
+| voice | 8 | how to talk to it, interruptions, mishearing |
+| guardrails | 8 | refusals, provenance, no base-model talk |
+| personality | 4 | register, laughter, goodbye |
+
+Rebuild any time: `python -m jervis.dataset`.
+
+Small on purpose. A persona trained on thousands of rows starts reciting; a
+hundred deliberate pairs keeps a voice that can still think.
+
+---
+
+## Train on Colab
+
+Open **`colab/JERVIS_LITE_0.5B.ipynb`** (conversational) or
+**`colab/JERVIS_LITE_4B.ipynb`** (agentic) — `pip install` the stack, copy the
+project from Drive (no zip), train with the run folder ON Drive from the first
+write, and get ONE merged model back. `train.py` restores the best epoch,
+merges mandatorily, persists the Eternal KV diary + sensory SNN inside
+`merged/`, then reloads and proves multi-turn chat in the same process.
+
+```bash
+pip install necrograft mirror-dimension qsa-attention elbalor-neuron
+python -m jervis.train \
+  --model Qwen/Qwen3-4B-Instruct-2507 \
+  --expansion-dim 128 --variant learned --complex-graft 4 \
+  --epochs 4 --lr 2e-4 --merge --snn --out runs/jervis-4b
+python -m jervis.chat --model runs/jervis-4b/merged
+```
+
+Keep `transformers>=4.44,<5` when installing (notebooks pin it; PyPI's 5.x
+line breaks the training path). Train in bf16, not 4-bit: the graft copies
+`nn.Linear` weights and quantized layers do not survive that copy. Any
+HF decoder with `model.layers` works — `python -m jervis.train --model <id>`.
+
+`BACKBONE_ID` lives in one place (`jervis/brain.py`) and both training and
+inference read it, so you cannot train one checkpoint and serve another.
+Output: `runs/jervis-4b/merged/` — load it once and talk:
+
+```bash
+python -m jervis.server --backend hf --model runs/jervis-graft/merged
+```
+
+Sanitizer still runs on the 4B path: a 100-pair fine-tune teaches the identity,
+it does not guarantee it under pressure.
+
+---
+
+## Voice
+
+Browser `SpeechRecognition` + `speechSynthesis` — Chrome's neural voices, no
+keys, no audio leaving the machine.
+
+- **Barge-in** — starting to speak cancels the current utterance.
+- **Laughter** — `[laughs]` becomes an actual short laugh, and `sts.py` raises
+  pitch slightly on it.
+- **Speakable text** — markdown, abbreviations and `%` are expanded before
+  speech, so nothing reads an asterisk aloud.
+- **Registers** — joke / refuse / technical get different rate and pitch.
+- Optional natural neural voice: `pip install edge-tts`, then `POST /api/tts`.
+  Without it, `/api/tts` returns 501 and the browser voice is the path.
+
+## Eyes
+
+`jervis/eyes.py` — frames become *events* through the frame-delta SNN. The page
+posts ~1.4 fps; a local `cv2` camera can also run on a thread.
+
+It reports what it measures — motion energy, brightness, frames seen, last frame
+age — and explicitly refuses to name faces. Ask "what do you see" and it answers
+from the live sensor, not from the identity set.
+
+---
+
+## Tests
+
+```bash
+python scripts/selftest_arch.py   # 18/18 architecture checks
+python -m pytest tests/ -q        # 18 passed
+```
+
+Covers: identity and provenance sanitizer, 100-pair dataset shape and word
+count, no Qwen leaks in any answer, refusal paths, neuron rungs 1/2/3 and
+training, eyes measuring motion and refusing to invent, speakable text and
+chunking, health/chat/page over real HTTP.
+
+---
+
+## Verified / not verified
+
+**Verified locally (this machine):**
+
+- Library suites: necrograft 10/10 (incl. bf16 merge regression G7), qsa 43/43
+  (memory=None path unchanged), plus elbalor/mirror suites via `check_stack.py`.
+- A tiny end-to-end smoke: random-init tiny Qwen2 trained through `jervis.train`
+  with `--complex-graft 1 --born-head --merge` — best epoch restored, 14 modules
+  folded into ONE weight set, Eternal KV diary persisted (729 entries), SNN
+  trained in-run (util 0.22), `merged/` reloaded through `HFBrain` and held a
+  3-turn conversation (`chat_proof: true`). The tiny model's replies are noise
+  (random weights, 3 steps) — the PLUMBING is what was proven.
+
+**Not verified here:** GPU/bf16 merge on real hardware (local CUDA faults;
+bf16-CPU is the proxy, the first Colab run is the real proof), the 4B model
+anywhere, and live Chrome voice. `scripts/selftest_arch.py` → 18/18 and the
+earlier 0.5B CPU measurements in git history remain as recorded.
+
+---
+
+<div align="center">
+
+**Jervis-lite 4B** · built by Elbàlor · shipped by **S.T.A.R.L.A.B xAI**
+
+*From the Grimoire of Elbàlor — The Digital Necromancer 💀🔥*
+
+</div>

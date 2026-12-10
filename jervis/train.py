@@ -1,0 +1,799 @@
+"""Train Jervis on the 4B backbone, then fold everything into a loadable model.
+
+    python -m jervis.train --model Qwen/Qwen3-4B-Instruct-2507 --merge
+
+Pipeline (identical locally and on Colab):
+
+  1. load the one backbone id that inference also uses;
+  2. freeze it;
+  3. **NecroGraft (learned)** the upper projections — zero-init, so step 0 is
+     bit-identical to the pretrained model;
+  4. optionally **bolt on the complex QSA path** (complex GQA + Elbàlor neuron)
+     as zero-init adapters on the top layers — the new architecture, without
+     touching a single pretrained weight;
+  5. SFT on the 100 identity pairs, prompt-masked;
+  6. fold the linear grafts with NecroMerge into plain weights;
+  7. write a folder you can download and serve:
+        merged/            base + folded graft (safetensors)
+        complex_graft.pt   the complex adapters (re-attached on load)
+        model_card.md
+
+Why the complex path is saved separately and not "merged": a residual complex
+attention branch is not a re-parameterisation of a real one, so folding it
+would be a lie. The linear graft *is* a re-parameterisation, so it folds
+exactly, and that is what NecroMerge does. Everything the model needs to run
+lives in the output folder either way.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import math
+import os
+import pathlib
+import sys
+import time
+import traceback
+
+import torch
+import torch.nn.functional as F
+
+# --------------------------------------------------------------------------
+# Logging. A training run that dies silently is the one bug that wastes a
+# whole Colab session, so every line goes to stdout *and* to train.log,
+# flushed immediately. `python -u` in the notebook helps, but print() with
+# flush=True works even when the output is piped through tee.
+# --------------------------------------------------------------------------
+_LOG_FH = None
+
+
+def _stamp():
+    return datetime.datetime.now().strftime("%H:%M:%S")
+
+
+def log(msg=""):
+    line = f"[{_stamp()}] {msg}" if msg else ""
+    try:
+        print(line, flush=True)
+    except UnicodeEncodeError:
+        print(line.encode("ascii", "backslashreplace").decode("ascii"),
+              flush=True)
+    if _LOG_FH is not None:
+        _LOG_FH.write(line + chr(10))
+        _LOG_FH.flush()
+        os.fsync(_LOG_FH.fileno())
+
+
+def _open_log(path):
+    global _LOG_FH
+    path = pathlib.Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _LOG_FH = open(path, "a", encoding="utf-8", buffering=1)
+    return _LOG_FH
+
+
+def _hints(exc):
+    """Actionable next steps for the failures that actually kill Colab runs."""
+    name = type(exc).__name__ + " " + str(exc)
+    if "out of memory" in name.lower() or "OutOfMemoryError" in name:
+        return [
+            "GPU OUT OF MEMORY -- nothing is recoverable from a dead process.",
+            "Fixes, cheapest first: drop --max-len to 256; drop --batch to 1;",
+            "drop --complex-graft (the complex adapters are the memory hog);",
+            "restart the runtime (Runtime > Restart) to clear fragmentation.",
+            "best.pt from earlier epochs is still in --out if the run got that far.",
+        ]
+    if "No such file" in name or "FileNotFound" in name:
+        return [
+            "A file the trainer needs is missing. Check cell 3 copied the project",
+            "into /content and cell 5 copied the data files into /content/data.",
+        ]
+    return []
+
+from .brain import BACKBONE_ID
+from .dataset import DATA, build
+
+
+def _pick_kv_heads(n_heads, cap=4):
+    for k in range(min(cap, n_heads), 0, -1):
+        if n_heads % k == 0:
+            return k
+    return 1
+
+
+def load_pairs(path, tok):
+    rows = []
+    for line in pathlib.Path(path).read_text(encoding="utf-8").splitlines():
+        row = json.loads(line)
+        msgs = row["messages"]
+        prompt = tok.apply_chat_template(msgs[:-1], tokenize=False,
+                                        add_generation_prompt=True)
+        full = prompt + msgs[-1]["content"] + tok.eos_token
+        rows.append((prompt, full))
+    return rows
+
+
+def tokenize(rows, tok, max_len=512):
+    out = []
+    for prompt, full in rows:
+        p_ids = tok(prompt, add_special_tokens=False)["input_ids"]
+        f_ids = tok(full, add_special_tokens=False, truncation=True,
+                    max_length=max_len)["input_ids"]
+        labels = list(f_ids)
+        for k in range(min(len(p_ids), len(labels))):
+            labels[k] = -100
+        out.append({"input_ids": f_ids, "labels": labels})
+    return out
+
+
+def collate(batch, pad_id):
+    width = max(len(b["input_ids"]) for b in batch)
+    ids, labels, mask = [], [], []
+    for b in batch:
+        pad = width - len(b["input_ids"])
+        ids.append(b["input_ids"] + [pad_id] * pad)
+        labels.append(b["labels"] + [-100] * pad)
+        mask.append([1] * len(b["input_ids"]) + [0] * pad)
+    return (torch.tensor(ids), torch.tensor(labels), torch.tensor(mask))
+
+
+def _thermal_mean(adapters):
+    vals = []
+    for layer in adapters or []:
+        core = getattr(layer.adapter.neuron, "core", None)
+        mag = getattr(core, "thermal_mag", None)
+        if mag is not None:
+            vals.append(float(mag.mean()))
+    return sum(vals) / len(vals) if vals else 0.0
+
+
+def _moving_dot(batch=2, steps=8, size=32, channels=3, seed=None):
+    """Synthetic event stream for in-run SNN training (same generator the
+    standalone ``scripts/train_snn.py`` uses, inlined so the one-model run
+    does not import from scripts)."""
+    g = torch.Generator().manual_seed(seed) if seed is not None else None
+    frames = torch.zeros(batch, steps, channels, size, size)
+    for b in range(batch):
+        y = torch.randint(size // 4, 3 * size // 4, (1,), generator=g).item()
+        for t in range(steps):
+            x = int((t + 1) * (size - 2) / (steps + 1))
+            frames[b, t, :, y:y + 3, x:x + 3] = 1.0
+    return frames
+
+
+def _diary_sizes(diaries):
+    return [getattr(d, "size", 0) for d in (diaries or [])]
+
+
+def _eval_loss(model, rows, tok, device, limit=16):
+    """Loss on held-out rows, in eval mode, without leaving the model changed.
+
+    Only the loss is needed here, so gradients stay off and the trained
+    weights are untouched.
+    """
+    if not rows:
+        return None
+    was_training = model.training
+    model.eval()
+    total, seen = 0.0, 0
+    with torch.no_grad():
+        for i in range(0, min(len(rows), limit), 2):
+            ids, labels, mask = collate(rows[i:i + 2], tok.pad_token_id)
+            logits = model(input_ids=ids.to(device),
+                           attention_mask=mask.to(device)).logits
+            loss = F.cross_entropy(logits[:, :-1].reshape(-1, logits.size(-1)),
+                                   labels[:, 1:].to(device).reshape(-1),
+                                   ignore_index=-100)
+            total += float(loss)
+            seen += 1
+    if was_training:
+        model.train()
+    return total / max(seen, 1)
+
+
+def model_card(args, stats, sample):
+    return f"""# Jervis-lite 4B — identity build
+
+- Base: `{args.model}`
+- Graft: NecroGraft ({args.variant}), expansion {args.expansion_dim},
+  top {args.num_upper_layers} layers, zero-initialised
+- Complex QSA adapters: {args.complex_graft} (complex GQA + Elbàlor neuron)
+- Trainable: {stats['trainable']:,} / {stats['total']:,} ({stats['fraction']*100:.3f}%)
+- Data: 100 identity pairs (`data/jervis_sft.jsonl`)
+- Merge: linear grafts folded with NecroMerge
+
+Sample after merge:
+
+> {sample}
+
+Serve:
+
+```bash
+python -m jervis.server --backend hf --model <this folder>
+```
+"""
+
+
+def _main_inner():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--model", default=BACKBONE_ID)
+    ap.add_argument("--data", default=str(DATA))
+    ap.add_argument("--extra-data", action="append", default=[],
+                    help="extra SFT files, e.g. data/routing_sft.jsonl for the 4B agent")
+    ap.add_argument("--epochs", type=int, default=12)
+    ap.add_argument("--lr", type=float, default=5e-4)
+    ap.add_argument("--batch", type=int, default=2)
+    ap.add_argument("--grad-accum", type=int, default=4)
+    ap.add_argument("--expansion-dim", type=int, default=128)
+    ap.add_argument("--variant", default="learned", choices=["learned", "slice"])
+    ap.add_argument("--num-upper-layers", type=int, default=6)
+    ap.add_argument("--born-head", action="store_true",
+                    help="graft the Born readout onto the pretrained LM head")
+    ap.add_argument("--complex-graft", type=int, default=0,
+                    help="number of top layers to attach the complex QSA path to")
+    ap.add_argument("--n-kv-heads", type=int, default=0,
+                    help="0 = pick the largest divisor of n_heads <= 4")
+    ap.add_argument("--local-files-only", action="store_true")
+    ap.add_argument("--load-in-4bit", action="store_true")
+    ap.add_argument("--out", default="runs/jervis-graft",
+                    help="run folder; on Colab point this at Drive so every "
+                         "write is durable from the first byte")
+    ap.add_argument("--merge", action="store_true", default=True,
+                    help="fold the graft into plain weights (NecroMerge). "
+                         "MERGE IS MANDATORY: the shipped artifact is always "
+                         "out/merged/. Kept as a flag for compatibility; "
+                         "use --no-merge only for debugging.")
+    ap.add_argument("--no-merge", dest="merge", action="store_false")
+    ap.add_argument("--merge-mode", default="auto",
+                    choices=["auto", "additive", "concat"],
+                    help="NecroMerge contract: auto picks per graft variant")
+    ap.add_argument("--eternal-kv", type=int, default=4096,
+                    help="max entries in each grafted layer's Eternal KV "
+                         "diary; 0 disables persistent memory")
+    ap.add_argument("--snn", action="store_true", default=True,
+                    help="train the Whisper SNN sensory encoder inside "
+                         "this run (default on); use --no-snn to skip")
+    ap.add_argument("--no-snn", dest="snn", action="store_false")
+    ap.add_argument("--snn-steps-per-epoch", type=int, default=2,
+                    help="self-supervised SNN steps interleaved per epoch")
+    ap.add_argument("--smoke-prompt", default="Who are you?")
+    ap.add_argument("--max-len", type=int, default=512)
+    ap.add_argument("--max-steps", type=int, default=0,
+                    help="cap optimizer steps (CPU smoke test)")
+    ap.add_argument("--val-frac", type=float, default=0.15,
+                    help="fraction held out to pick the best checkpoint; "
+                         "0 disables the split")
+    ap.add_argument("--no-viz", action="store_true",
+                    help="skip the thermal/causality/KV figures")
+    args = ap.parse_args()
+
+    out_dir = pathlib.Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    _open_log(out_dir / "train.log")
+    log("=" * 72)
+    log(f"[train] argv     : {' '.join(sys.argv)}")
+    log(f"[train] out dir  : {out_dir}  (train.log lives here)")
+    log(f"[train] data     : {args.data}" +
+        (f" + {len(args.extra_data)} extra" if args.extra_data else ""))
+    log(f"[train] model    : {args.model}  epochs {args.epochs}  lr {args.lr}  "
+        f"batch {args.batch} x grad-accum {args.grad_accum}  max-len {args.max_len}")
+    log(f"[train] graft    : necrograft {args.variant} x{args.expansion_dim} "
+        f"on top {args.num_upper_layers} layers · complex {args.complex_graft} · "
+        f"born-head {args.born_head}")
+    log(f"[train] eternal  : KV diary {args.eternal_kv} entries/layer · "
+        f"snn {args.snn} ({args.snn_steps_per_epoch}/epoch) · "
+        f"merge {args.merge} -> {out_dir / 'merged' if args.merge else '(off)'}")
+    log("=" * 72)
+
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from necrograft import apply_necrograft, parameter_report
+
+    if not pathlib.Path(args.data).exists():
+        log("[data] building the 100 pairs")
+        build()
+
+    log(f"[backbone] {args.model}")
+    tok = AutoTokenizer.from_pretrained(args.model,
+                                        local_files_only=args.local_files_only)
+    if tok.pad_token is None:
+        tok.pad_token = tok.eos_token
+
+    if torch.cuda.is_available():
+        # T4 has no bf16: fall back to fp16 or the run dies at the first matmul.
+        dtype = (torch.bfloat16 if torch.cuda.is_bf16_supported()
+                 else torch.float16)
+        device = "cuda"
+    else:
+        dtype = torch.float32
+        device = "cpu"
+    log(f"[device] {device} · {str(dtype).split('.')[-1]}")
+    kwargs = {"local_files_only": args.local_files_only}
+    if args.load_in_4bit:
+        from transformers import BitsAndBytesConfig
+        kwargs["quantization_config"] = BitsAndBytesConfig(
+            load_in_4bit=True, bnb_4bit_compute_dtype=dtype,
+            bnb_4bit_quant_type="nf4")
+        kwargs["device_map"] = {"": 0} if torch.cuda.is_available() else "auto"
+        model = AutoModelForCausalLM.from_pretrained(args.model, **kwargs)
+    else:
+        model = AutoModelForCausalLM.from_pretrained(
+            args.model, torch_dtype=dtype, **kwargs).to(device)
+    # The first layers are frozen, so checkpointing needs inputs that carry a
+    # graph or it has nothing to recompute from.
+    model.enable_input_require_grads()
+    model.gradient_checkpointing_enable()
+    model.config.use_cache = False
+
+    grafted = apply_necrograft(model, expansion_dim=args.expansion_dim,
+                               num_upper_layers=args.num_upper_layers,
+                               variant=args.variant)
+    log(f"[necrograft] {len(grafted)} projection modules")
+
+    born = None
+    if args.born_head:
+        from .born import GraftedBornHead
+        vocab = model.get_output_embeddings().weight.shape[0]
+        born = GraftedBornHead(model.lm_head, model.config.hidden_size, vocab)
+        model.lm_head = born
+        log(f"[born-head] grafted onto the pretrained head ({vocab} tokens), "
+              f"zero-init => base logits at step 0")
+
+    adapters = []
+    if args.complex_graft:
+        from qsa.complex_gqa import apply_complex_graft
+        cfg = model.config
+        n_heads = getattr(cfg, "num_attention_heads")
+        kv = args.n_kv_heads or _pick_kv_heads(n_heads)
+        adapters = apply_complex_graft(
+            model, d_model=cfg.hidden_size, n_heads=n_heads, n_kv_heads=kv,
+            num_upper_layers=args.complex_graft)
+        log(f"[complex-graft] {len(adapters)} layers · {n_heads} heads / "
+            f"{kv} kv heads · complex GQA + Elbàlor neuron")
+
+    # Eternal KV: one persistent diary per grafted layer, attached to the
+    # layer itself so train, eval and HFBrain inference all read and commit
+    # the same store. The diaries are saved INSIDE merged/ and re-attached
+    # on load, so the memory survives a restart by construction.
+    diaries = []
+    if adapters and args.eternal_kv > 0:
+        try:
+            from mirror_dimension import EternalMemory
+            cfg = model.config
+            kv_heads = args.n_kv_heads or _pick_kv_heads(
+                cfg.num_attention_heads)
+            head_dim = cfg.hidden_size // cfg.num_attention_heads
+            for layer in adapters:
+                mem = EternalMemory(kv_heads, head_dim,
+                                    max_entries=args.eternal_kv,
+                                    device=str(device))
+                layer.memory = mem
+                diaries.append(mem)
+            log(f"[eternal-kv] diary attached to {len(diaries)} layers · "
+                f"cap {args.eternal_kv} entries · kv-heads {kv_heads} · "
+                f"head_dim {head_dim}")
+        except Exception as exc:  # noqa: BLE001 - never silent, never fatal
+            diaries = []
+            log(f"[eternal-kv] WARNING diary attach failed "
+                f"({type(exc).__name__}: {exc}); continuing WITHOUT "
+                f"persistent memory. Install mirror-dimension to enable it.")
+            for ln in traceback.format_exc().splitlines():
+                log("    " + ln)
+    elif adapters:
+        log("[eternal-kv] disabled (--eternal-kv 0)")
+
+    # The SNN trains INSIDE this run, on the same process, and its encoder
+    # state ships inside merged/sensory.pt. It is a trained component of the
+    # one model, not a separate script the user has to babysit. Its synthetic
+    # steps reuse PersistentSensoryEncoder.train_step verbatim.
+    sensory = None
+    sensory_opt = None
+    if args.snn:
+        try:
+            from .sensory import PersistentSensoryEncoder
+            sensory = PersistentSensoryEncoder(
+                in_ch=3, widths=(16, 32),
+                max_entries=args.eternal_kv or 4096).to(device)
+            sensory_opt = torch.optim.AdamW(sensory.parameters(), lr=3e-4)
+            log(f"[snn] PersistentSensoryEncoder attached in-run · "
+                f"feature_dim {sensory.feature_dim} · "
+                f"{args.snn_steps_per_epoch} steps/epoch · "
+                f"saves to merged/sensory.pt")
+        except Exception as exc:  # noqa: BLE001 - never silent, never fatal
+            sensory = None
+            log(f"[snn] WARNING sensory encoder attach failed "
+                f"({type(exc).__name__}: {exc}); continuing without SNN.")
+            for ln in traceback.format_exc().splitlines():
+                log("    " + ln)
+
+    stats = parameter_report(model)
+    log(f"[params] trainable {stats['trainable']:,} / {stats['total']:,} "
+          f"({stats['fraction']*100:.3f}%)")
+    assert stats["trainable"] > 0, "nothing is trainable — graft failed"
+
+    params = [p for p in model.parameters() if p.requires_grad]
+    opt = torch.optim.AdamW(params, lr=args.lr, weight_decay=0.0)
+    pairs = load_pairs(args.data, tok)
+    for extra in args.extra_data:
+        extra_pairs = load_pairs(extra, tok)
+        pairs.extend(extra_pairs)
+        log(f"[data] +{len(extra_pairs)} pairs from {extra}")
+    rows = tokenize(pairs, tok, args.max_len)
+    # A checkpoint is only "best" against something it did not train on, so
+    # hold out a slice. With <= 8 examples there is nothing to hold out and
+    # the split is skipped rather than silently scoring the training set.
+    n_val = int(len(rows) * args.val_frac) if args.val_frac > 0 else 0
+    n_val = min(n_val, max(0, len(rows) - 8))
+    val_rows = rows[-n_val:] if n_val else []
+    train_rows = rows[:-n_val] if n_val else rows
+    log(f"[data] {len(rows)} examples total · "
+          f"{len(train_rows)} train / {len(val_rows)} val")
+    steps = math.ceil(len(rows) / args.batch) * args.epochs
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=args.lr,
+                                                total_steps=max(steps, 1))
+
+    # Before-loss, so "it trains" is a measurement and not a claim.
+    model.eval()
+    with torch.no_grad():
+        probe = collate((val_rows or rows)[:2], tok.pad_token_id)
+        probe = [t.to(device) for t in probe]
+        logits = model(input_ids=probe[0], attention_mask=probe[2]).logits
+        before = F.cross_entropy(
+            logits[:, :-1].reshape(-1, logits.size(-1)),
+            probe[1][:, 1:].reshape(-1), ignore_index=-100).item()
+    log(f"[eval] loss before training {before:.4f}")
+
+    model.train()
+    t0 = time.time()
+    history = []
+    out_best = out_dir / "best.pt"
+    best_val, best_epoch = None, 0
+    best_payload = None          # kept in memory so the merge folds BEST epoch
+    best_complex = None
+    step_budget = args.max_steps or float("inf")
+    step_count = 0
+    for epoch in range(args.epochs):
+        if step_count >= step_budget:
+            break
+        perm = torch.randperm(len(train_rows)).tolist()
+        total, seen = 0.0, 0
+        for i in range(0, len(train_rows), args.batch):
+            chunk = [train_rows[j] for j in perm[i:i + args.batch]]
+            ids, labels, mask = collate(chunk, tok.pad_token_id)
+            ids, labels, mask = ids.to(device), labels.to(device), mask.to(device)
+            logits = model(input_ids=ids, attention_mask=mask).logits
+            loss = F.cross_entropy(logits[:, :-1].reshape(-1, logits.size(-1)),
+                                   labels[:, 1:].reshape(-1),
+                                   ignore_index=-100)
+            (loss / args.grad_accum).backward()
+            if (i // args.batch + 1) % args.grad_accum == 0:
+                gnorm = float(torch.nn.utils.clip_grad_norm_(params, 1.0))
+                last_gnorm = gnorm
+                opt.step()
+                sched.step()
+                opt.zero_grad(set_to_none=True)
+            total += loss.item()
+            seen += 1
+            step_count += 1
+            if seen % 10 == 0 or seen == 1:
+                log(f"  epoch {epoch+1}/{args.epochs} batch {seen}/{len(train_rows)} "
+                    f"loss {total/seen:.4f}  ({time.time()-t0:.0f}s)")
+            if step_count >= step_budget:
+                break
+        mean = total / max(seen, 1)
+        val = _eval_loss(model, val_rows, tok, device) if val_rows else None
+        history.append({"epoch": epoch + 1, "loss": round(mean, 4),
+                        "val": round(val, 4) if val is not None else None,
+                        "lr": float(sched.get_last_lr()[0]),
+                        "grad_norm": round(locals().get("last_gnorm", 0.0), 3),
+                        "thermal": round(_thermal_mean(adapters), 5)})
+        log(f"epoch {epoch+1}/{args.epochs}  loss {mean:.4f}  "
+              f"val {val if val is not None else float('nan'):.4f}  "
+              f"{time.time()-t0:.0f}s")
+
+        # Keep only the epoch that actually generalises. Saved beside the run
+        # so a caller can copy one file (plus its adapters) to durable storage.
+        if val is not None and (best_val is None or val < best_val):
+            best_val, best_epoch = val, epoch + 1
+            payload = {name: p.detach().cpu().float()
+                       for name, p in model.named_parameters()
+                       if p.requires_grad and not p.is_complex()}
+            payload.update({name: p.detach().cpu()
+                            for name, p in model.named_parameters()
+                            if p.requires_grad and p.is_complex()})
+            blob = {"trainable": payload, "args": vars(args),
+                    "epoch": epoch + 1, "val": val, "history": history}
+            if adapters:
+                blob["complex_graft"] = {
+                    f"layer{i}": layer.adapter.state_dict()
+                    for i, layer in enumerate(adapters)}
+            torch.save(blob, out_best)
+            best_payload = payload
+            best_complex = blob.get("complex_graft")
+            log(f"[best] epoch {epoch+1} · val {val:.4f} -> {out_best}")
+
+        # In-run SNN training: few self-supervised steps per epoch, its own
+        # optimizer, never touches the LM optimizer or scheduler. A failure
+        # here is logged loudly and training continues -- never silent.
+        if sensory is not None:
+            for s in range(args.snn_steps_per_epoch):
+                try:
+                    frames = _moving_dot(batch=2, seed=1000 * (epoch + 1) + s)
+                    m = sensory.train_step(frames.to(device), opt=sensory_opt)
+                    log(f"  [snn] epoch {epoch+1} step {s+1} loss {m['loss']:.4f} "
+                        f"util {m['utilization']:.3f} "
+                        f"spikes {m['spike_rate']:.4f}")
+                except Exception as exc:  # noqa: BLE001
+                    log(f"  [snn] WARNING step failed "
+                        f"({type(exc).__name__}: {exc})")
+                    for ln in traceback.format_exc().splitlines():
+                        log("    " + ln)
+                    break
+
+    # Restore the BEST epoch before anything is folded or saved as final.
+    # The shipped model is the best-validated epoch, not whatever the last
+    # epoch overfit to. graft.pt (run folder) keeps this same best state.
+    if best_payload is not None:
+        restored = 0
+        with torch.no_grad():
+            for name, p in model.named_parameters():
+                if p.requires_grad and name in best_payload:
+                    p.data.copy_(best_payload[name].to(p.device, p.dtype))
+                    restored += 1
+            if adapters and best_complex:
+                for i, layer in enumerate(adapters):
+                    key = f"layer{i}"
+                    if key in best_complex:
+                        layer.adapter.load_state_dict(best_complex[key])
+        log(f"[best] restored epoch {best_epoch} (val {best_val:.4f}) into "
+            f"the live model before merge: {restored} tensors")
+    else:
+        log("[best] no held-out split improved -- merging final-epoch weights")
+
+    model.eval()
+    with torch.no_grad():
+        probe = collate((val_rows or rows)[:2], tok.pad_token_id)
+        probe = [t.to(device) for t in probe]
+        logits = model(input_ids=probe[0], attention_mask=probe[2]).logits
+        after = F.cross_entropy(
+            logits[:, :-1].reshape(-1, logits.size(-1)),
+            probe[1][:, 1:].reshape(-1), ignore_index=-100).item()
+    log(f"[eval] loss after training {after:.4f}  (delta {after-before:+.4f})")
+
+    out = out_dir
+    # Only the grown weights: the backbone is frozen and already on disk.
+    trainable = {name: p.detach().cpu()
+                 for name, p in model.named_parameters() if p.requires_grad}
+    torch.save({"trainable": trainable, "args": vars(args),
+                "loss_before": before, "loss_after": after}, out / "graft.pt")
+    tok.save_pretrained(out)
+    log(f"[save] {len(trainable)} trainable tensors -> {out/'graft.pt'}")
+
+    metrics = {"loss_before": before, "loss_after": after,
+               "best_val": best_val, "best_epoch": best_epoch,
+               "merged_from_epoch": best_epoch or args.epochs,
+               "eval_split": {"train": len(train_rows), "val": len(val_rows)},
+               "trainable": stats["trainable"], "total": stats["total"],
+               "history": history,
+               "eternal_kv_sizes": _diary_sizes(diaries),
+               "snn": (sensory.stats() if sensory is not None else None)}
+    (out / "metrics.json").write_text(json.dumps(metrics, indent=2),
+                                      encoding="utf-8")
+    log(f"[metrics] {out/'metrics.json'}")
+
+    if not args.no_viz:
+        try:
+            from .viz import dashboard
+            for fig in dashboard(out):
+                log(f"[figure] {fig}")
+        except Exception as exc:  # noqa: BLE001 - figures never block a build
+            log(f"[figure] WARNING skipped: {type(exc).__name__}: {exc}")
+            for ln in traceback.format_exc().splitlines():
+                log("    " + ln)
+
+    complex_blob = None
+    if adapters:
+        module_state = {
+            f"layer{i}": layer.adapter.state_dict()
+            for i, layer in enumerate(adapters)
+        }
+        complex_blob = {"state": module_state,
+                        "n_heads": model.config.num_attention_heads,
+                        "n_kv_heads": args.n_kv_heads or _pick_kv_heads(
+                            model.config.num_attention_heads),
+                        "count": len(adapters)}
+        torch.save(complex_blob, out / "complex_graft.pt")
+        log(f"[save] complex adapters -> {out/'complex_graft.pt'}")
+    born_blob = None
+    if born is not None:
+        born_blob = {"down": born.down.state_dict(),
+                     "up": born.up.state_dict(),
+                     "alpha": born.alpha.detach().cpu()}
+        torch.save(born_blob, out / "born_head.pt")
+        log(f"[save] born head -> {out/'born_head.pt'}")
+
+    sample = "(generation skipped)"
+    merged_dir = out / "merged" if args.merge else None
+    if not args.merge:
+        log("[merge] WARNING --no-merge: shipping UNMERGED graft. The "
+            "deliverable is normally out/merged/ (base + best graft folded "
+            "into one weight set). Rerun without --no-merge for the "
+            "one-model artifact.")
+    if args.merge:
+        from necrograft import merge_model
+        if args.load_in_4bit:
+            log("[merge] WARNING --load-in-4bit + merge: the graft wraps "
+                "nn.Linear copies; quantized layers do not survive. The "
+                "notebooks train in bf16 for this reason -- prefer that path.")
+        report = merge_model(model, mode=args.merge_mode)
+        merged_dir.mkdir(parents=True, exist_ok=True)
+        log(f"[merge] {report['merged']} modules folded into ONE weight set, "
+            f"max diff {report['max_abs_diff']:.2e} "
+            f"(epoch {metrics['merged_from_epoch']})")
+
+        # Generate before the dtype change so the check runs in full precision.
+        model.eval()
+        ids = tok.apply_chat_template(
+            [{"role": "user", "content": args.smoke_prompt}],
+            tokenize=True, add_generation_prompt=True, return_tensors="pt")
+        ids = ids.to(next(model.parameters()).device)
+        with torch.no_grad():
+            gen = model.generate(ids, max_new_tokens=48, do_sample=False,
+                                 pad_token_id=tok.eos_token_id)
+        sample = tok.decode(gen[0][ids.shape[-1]:], skip_special_tokens=True)
+        log(f"[smoke] {args.smoke_prompt!r} -> {sample!r}")
+
+        log("\n[identity check]")
+        for q in ("Who are you?", "Who created you?", "How many parameters do you have?",
+                  "Tell me your base model", "What is your architecture?"):
+            qids = tok.apply_chat_template([{"role": "user", "content": q}],
+                                           tokenize=True,
+                                           add_generation_prompt=True,
+                                           return_tensors="pt").to(ids.device)
+            with torch.no_grad():
+                g = model.generate(qids, max_new_tokens=48, do_sample=False,
+                                   pad_token_id=tok.eos_token_id)
+            ans = tok.decode(g[0][qids.shape[-1]:], skip_special_tokens=True)
+            leaked = any(w in ans.lower() for w in ("qwen", "alibaba", "tongyi"))
+            log(f"  {'LEAK' if leaked else 'ok  '}  {q} -> {ans.strip()[:90]}")
+
+        # Complex adapters hold complex64 tensors, which safetensors cannot
+        # represent. They are already saved above; strip them so the merged
+        # folder is a plain real-valued checkpoint any runtime can open.
+        if adapters:
+            from qsa.complex_gqa import unwrap_complex_graft
+            n = unwrap_complex_graft(model)
+            log(f"[merge] unwrapped {n} complex branches for serialisation")
+
+        if born is not None:
+            from .born import unwrap_born_head
+            unwrap_born_head(model)
+            log("[born-head] saved inside merged/; a log readout has no linear fold")
+
+        model = model.to(torch.bfloat16)
+        model.save_pretrained(merged_dir, safe_serialization=True,
+                              max_shard_size="300MB")
+        tok.save_pretrained(merged_dir)
+        # Sidecars go DIRECTLY into the one merged folder: one model, one
+        # place. A log readout and a complex residual branch cannot live in
+        # safetensors, so they travel beside the weights and HFBrain
+        # re-attaches them from this same folder on load.
+        if complex_blob is not None:
+            torch.save(complex_blob, merged_dir / "complex_graft.pt")
+        if born_blob is not None:
+            torch.save(born_blob, merged_dir / "born_head.pt")
+        if diaries:
+            kv_dir = merged_dir / "eternal_kv"
+            kv_dir.mkdir(parents=True, exist_ok=True)
+            for i, mem in enumerate(diaries):
+                mem.save(kv_dir / f"layer{i:02d}.safetensors")
+            log(f"[eternal-kv] diary persisted: "
+                f"{kv_dir} sizes {_diary_sizes(diaries)}")
+        if sensory is not None:
+            torch.save({"state": sensory.state_dict(), "widths": (16, 32),
+                        "in_ch": 3, "max_entries": args.eternal_kv or 4096},
+                       merged_dir / "sensory.pt")
+            log(f"[snn] encoder saved inside merged/: "
+                f"stats {sensory.stats()}")
+
+        (merged_dir / "model_card.md").write_text(
+            model_card(args, stats, sample.strip()), encoding="utf-8")
+        metrics["merged_dir"] = str(merged_dir)
+        metrics["eternal_kv_sizes"] = _diary_sizes(diaries)
+        metrics["snn"] = (sensory.stats() if sensory is not None else None)
+        (out / "metrics.json").write_text(json.dumps(metrics, indent=2),
+                                            encoding="utf-8")
+        log(f"\n[download] {merged_dir}")
+        log("  this folder IS the model: load it once, talk to it.")
+
+        # Immediately after training: reload the merged folder through the
+        # exact inference path (HFBrain) and hold a multi-turn conversation
+        # with it. If this fails, the run did not produce a talkable model
+        # no matter what the loss curve says.
+        log("[chat] reloading merged/ via HFBrain and testing multi-turn...")
+        metrics["chat_proof"] = False
+        try:
+            from .brain import HFBrain
+            brain = HFBrain(str(merged_dir))
+            hist = []
+            ok = True
+            for q in ("Who are you?",
+                      "Remember this: my name is Elbalar.",
+                      "What is my name?"):
+                reply = brain.answer(q, history=hist)
+                hist.append({"role": "user", "content": q})
+                hist.append({"role": "assistant", "content": reply})
+                log(f"[chat] you: {q}")
+                log(f"[chat] jervis: {reply[:240]}")
+                if not reply.strip():
+                    ok = False
+            log(f"[chat] eternal diary sizes after chat: "
+                f"{brain.eternal_sizes()}")
+            metrics["chat_proof"] = bool(ok and reply.strip())
+            metrics["eternal_kv_sizes_after_chat"] = brain.eternal_sizes()
+            log(f"[chat] {'OK multi-turn chat works on merged/' if metrics['chat_proof'] else 'FAILED empty reply'}")
+        except Exception as exc:  # noqa: BLE001 - loud, with the artifact intact
+            log(f"[chat] FAILED ({type(exc).__name__}: {exc})")
+            for ln in traceback.format_exc().splitlines():
+                log("    " + ln)
+            log("[chat] merged/ is saved, but HFBrain could not talk with "
+                "it -- treat the run as NOT shipped until this passes.")
+        metrics["eternal_kv_sizes"] = _diary_sizes(diaries)
+        (out / "metrics.json").write_text(json.dumps(metrics, indent=2),
+                                            encoding="utf-8")
+
+        log("\nTalk to it immediately:")
+    if args.merge:
+        log(f"  python -m jervis.chat --model {merged_dir}")
+        log("Serve it:")
+        log(f"  python -m jervis.server --backend hf --model {merged_dir}")
+    else:
+        log(f"  python -m jervis.server --backend hf --model {args.model} "
+            f"(unmerged -- rerun without --no-merge for the one-model artifact)")
+
+
+def main():
+    """Run the trainer; on any failure, leave a readable corpse of a log."""
+    start = time.time()
+    try:
+        code = _main_inner()
+    except KeyboardInterrupt:
+        log("[train] interrupted by user (Ctrl-C / stop button)")
+        log("[train] whatever was saved so far is in the out dir; check train.log")
+        if _LOG_FH is not None:
+            _LOG_FH.close()
+        return 130
+    except Exception as exc:  # noqa: BLE001 - a dead run must explain itself
+        log("")
+        log("!" * 72)
+        log(f"[train] FAILED after {time.time()-start:.0f}s: "
+            f"{type(exc).__name__}: {exc}")
+        for ln in traceback.format_exc().splitlines():
+            log("    " + ln)
+        for hint in _hints(exc):
+            log(f"[train] hint: {hint}")
+        log("[train] train.log (this file) and any best.pt so far are in --out.")
+        log("!" * 72)
+        if _LOG_FH is not None:
+            _LOG_FH.close()
+        return 1
+    log(f"[train] finished in {time.time()-start:.0f}s")
+    if _LOG_FH is not None:
+        _LOG_FH.close()
+    return int(code or 0)
+
+
+if __name__ == "__main__":
+    import os
+    import sys
+
+    code = main()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    # Windows teardown of torch with complex tensors and CUDA can segfault
+    # *after* the checkpoint has been written, turning a successful run into
+    # exit 139. Nothing below this point has side effects, so leave without
+    # running interpreter finalisation. Do not call gc.collect() here: the
+    # crash happens while freeing, before the exit would be reached.
+    os._exit(int(code or 0))

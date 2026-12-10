@@ -1,0 +1,20 @@
+# training runs and checkpoints stay local / on Drive, never in git
+runs/
+*.pt
+*.pth
+*.safetensors
+*.bin
+*.gguf
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# local state
+*.log
+.ipynb_checkpoints/
+eyes.jsonl

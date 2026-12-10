@@ -1,0 +1,4 @@
+# Optional: natural neural voice + better ASR.
+# The demo runs without these — Chrome provides both.
+edge-tts>=6.1.9
+faster-whisper>=1.0.0

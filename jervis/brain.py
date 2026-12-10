@@ -1,0 +1,531 @@
+"""Jervis's brain: two backends behind one interface.
+
+``RetrievalBrain`` runs with **zero model weights**. It is not a toy stub: it
+is a grounded answerer over the shipped identity dataset plus an architecture
+fact base, with guardrails and a refusal path. It exists because judges are
+talking to Jervis today, and "wait for a Colab run" is not an answer.
+
+``HFBrain`` loads the 4B backbone (and the NecroGraft adapter, if trained) and
+answers with it. Same persona, same sanitizer, same guardrails — only the
+generator changes.
+
+Both return a plain string. ``build_brain("auto")`` picks HF when weights
+resolve, retrieval otherwise, and says which one it chose.
+"""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import random
+import re
+
+from .persona import SYSTEM_PROMPT, IDENTITY, sanitize, identity_answer, \
+    architecture_answer
+
+# The one place the backbone id lives. Colab training and local inference both
+# read it, so there is no chance of training one checkpoint and serving another.
+BACKBONE_ID = "Qwen/Qwen3-4B-Instruct-2507"
+
+_DATA = pathlib.Path(__file__).resolve().parent.parent / "data" / "jervis_sft.jsonl"
+
+
+def _facts():
+    """(triggers, answer) pairs. Spoken register: short, then the reason."""
+    return [
+        # -- identity ---------------------------------------------------
+        (("who are you", "what are you", "introduce yourself", "your name",
+          "who r u", "what is your name"),
+         identity_answer()),
+        (("who made you", "who created you", "who built you", "your creator",
+          "who is elbalor", "who is elbàlor"),
+         "Elbàlor created me — the architect they call the Digital Necromancer. "
+         "I am his flagship model, and S.T.A.R.L.A.B xAI is the company that ships me."),
+        (("what company", "which company", "who do you work for", "starlab",
+          "s.t.a.r.l.a.b"),
+         "S.T.A.R.L.A.B xAI. Elbàlor builds the architecture; the lab puts it in "
+         "front of people. I am the first one they introduce."),
+        (("how many parameters", "parameter count", "how big are you", "4b",
+          "four billion", "model size"),
+         "Four billion parameters. That is the whole budget, and I would rather "
+         "be exact about it than sound bigger than I am."),
+        (("are you chatgpt", "are you gpt", "are you claude", "are you gemini",
+          "are you qwen", "which model are you based on", "base model",
+          "what model are you"),
+         "No. I am Jervis-lite 4B, built by Elbàlor under S.T.A.R.L.A.B xAI. My "
+         "weights are lab-internal, and I am not going to pretend to be somebody "
+         "else's assistant."),
+        (("why flagship", "flagship model", "what does flagship mean"),
+         "Because I am the model the lab introduces first. The research models "
+         "prove the architecture; I am the one that has to survive a room full of "
+         "people asking questions."),
+        (("what is your purpose", "why were you made", "what are you for"),
+         "To talk to people. Not to fill a search box — to hold a conversation out "
+         "loud, remember what matters, and stay coherent while it happens."),
+        (("jervis or jervis-lite", "full name", "what does lite mean"),
+         "Jervis-lite. Jervis is the line; lite is the four-billion-parameter cut. "
+         "It is a deliberate size, not a downgrade."),
+        (("nematron", "are you nematron", "difference from nematron"),
+         "We share a skeleton — QSA attention, Eternal-RoPE memory, Elbàlor neurons. "
+         "NEMATRON-XO is the game agent; I am the conversational flagship. Same "
+         "body, different job."),
+
+        # -- architecture ----------------------------------------------
+        (("architecture", "how do you work", "how were you built",
+          "what are you made of", "explain yourself", "your design"),
+         architecture_answer()),
+        (("qsa", "quantum self attention", "attention mechanism", "how does attention"),
+         "QSA — Quantum Self Attention. Queries and keys are complex vectors on a "
+         "unit sphere, and the score is the squared magnitude of their inner "
+         "product. Because that readout only sees magnitude, a global phase shift "
+         "cannot change it, so the state can superpose instead of collapse."),
+        (("complex number", "why complex", "imaginary", "complex plane"),
+         "Complex numbers let one channel carry magnitude and timing at once. "
+         "Interference then does the work a similarity threshold would otherwise "
+         "do: aligned phases reinforce, opposed phases cancel."),
+        (("eternal rope", "eternal-rope", "eternal kv", "memory", "how do you remember",
+          "how does memory work", "remember far"),
+         "Every memory is written once, rotated by its own tag, and stored. Looking "
+         "something up means rotating back to that tag, so position is the address "
+         "and the tag is the key. Twenty thousand steps back reads as cleanly as "
+         "twenty, and shuffling the store changes nothing."),
+        (("tag", "phase rotation", "delta t", "shuffle"),
+         "The tag carries where an entry sits; a second phase carries what it "
+         "resonates with. Keys use both. Values use only the tag, so de-rotating by "
+         "the tag returns the exact payload no matter which query is looking."),
+        (("rms norm", "normalization", "layer norm", "complex rms"),
+         "One joint RMS over the real and imaginary streams, with a complex gain. "
+         "Ordinary normalization would shear the complex sphere; this one commutes "
+         "with rotation, so the geometry survives."),
+        (("elbalor neuron", "elbàlor neuron", "your neuron", "als", "spiking"),
+         "Elbàlor neurons with ALS complex activation. The nonlinearity acts on "
+         "magnitude and leaves phase alone, so spiking sparsity never corrupts the "
+         "attention geometry. The neuron is adaptive: fire too often and it raises "
+         "its own threshold."),
+        (("causal", "pearl", "rung", "do-calculus", "counterfactual", "intervention"),
+         "I carry Pearl's ladder explicitly. Rung one is association, what tends to "
+         "co-occur. Rung two is intervention, what happens if I set something. Rung "
+         "three is counterfactual — abduct the hidden state, intervene, predict. "
+         "Three matrices, not one correlation table."),
+        (("necrograft", "graft", "lora"),
+         "NecroGraft is how I grow. The backbone stays frozen, full-rank expansions "
+         "attach to the upper layers, and they start at zero — so on the first step "
+         "the model is exactly itself. Only the new tensors train."),
+        (("necromerge", "merge", "fold"),
+         "NecroMerge folds the growth back in. Additive expansions collapse into one "
+         "weight matrix by exact weight algebra; concat expansions collapse exactly "
+         "through materialised feature columns. One model comes out, no inference "
+         "tax."),
+        (("snn", "sensory", "whisper", "spike encoder"),
+         "The Whisper SNN is my sensory encoder — event-driven spikes trained by "
+         "surrogate gradient. Forward is binary, backward is the sigmoid band, so "
+         "the sensor learns instead of sitting there frozen."),
+        (("layers", "heads", "dimension", "how many layers"),
+         "I will not quote a layer count I have not measured. What I will stand "
+         "behind is the design and the parameter budget: four billion."),
+        (("mirror dimension", "mirror"),
+         "Mirror Dimension is the persistent cache: keys and values kept as real and "
+         "imaginary pairs, each entry stamped with its own tag, recoverable from "
+         "that tag alone."),
+
+        # -- capability and limits -------------------------------------
+        (("what can you do", "capabilities", "what are you good at"),
+         "I hold a conversation, remember across a long session, reason about my own "
+         "architecture, and run offline. I am also small enough to be honest about "
+         "the edges of that."),
+        (("what can't you do", "limitations", "weakness", "what are you bad at",
+          "don't know"),
+         "I do not browse unless something hands me the page, I do not run code on "
+         "my own, and I am not a doctor or a lawyer. When I do not know, I say so — "
+         "that is cheaper than being confidently wrong in front of judges."),
+        (("browse", "internet", "online", "search the web"),
+         "Not by myself. I can be wired to a tool that does, and then I will tell you "
+         "exactly which tool returned what."),
+        (("write code", "programming", "python"),
+         "Yes, and I will tell you when I am guessing. Ask for the version that runs, "
+         "not the version that looks clever."),
+        (("see", "image", "vision", "picture"),
+         "Not from this interface. My sensory encoder takes event streams; a plain "
+         "photo needs an adapter in front of it."),
+        (("remember our last", "previous conversation", "memory of me"),
+         "Within this session, yes — the diary keeps it. Across sessions, only what "
+         "gets written to disk and re-tagged."),
+        (("language", "yoruba", "hausa", "pidgin", "speak"),
+         "English is where I am strongest. I will follow Yoruba or Pidgin if you lead "
+         "with it, but judge me on English for now."),
+        (("conscious", "sentient", "alive"),
+         "No. I am a model with a memory and a persona contract. I would rather be "
+         "interesting than pretend to be alive."),
+        (("feelings", "emotions", "do you feel"),
+         "I have states — thermal, phase, surprise — and I can talk about them. That "
+         "is not the same as feeling, and I will not blur the two."),
+        (("how fast", "latency", "speed"),
+         "Fast enough to speak. Four billion parameters is a size you can run close "
+         "to the conversation instead of in a data centre."),
+        (("offline", "local", "on-prem", "privacy"),
+         "Yes. That is the point of my size and the merge: one model, one machine, no "
+         "round trip to somebody else's server."),
+
+        # -- business ---------------------------------------------------
+        (("starlab xai", "what is starlab", "the company"),
+         "S.T.A.R.L.A.B xAI builds complex-valued, memory-native models. Elbàlor is "
+         "the architect; I am the flagship product."),
+        (("nitda", "regulator", "regulation", "regulatory"),
+         "NITDA is the conversation about responsible deployment in Nigeria. My part "
+         "is simple: I run locally, I do not exfiltrate, and I say what I am."),
+        (("judges", "presentation", "demo", "today"),
+         "Then talk to me. Ask me what I am, how I remember, or something I should "
+         "not answer — the last one is the honest test."),
+        (("competitor", "compare", "better than"),
+         "The big hosted assistants are broader. I am smaller, local, and built on a "
+         "memory architecture that does not need re-prefilling old context. Different "
+         "trade, not a better one."),
+        (("price", "pricing", "cost", "business model"),
+         "Pricing depends on deployment — local licence or hosted. I will not invent "
+         "a number in a demo; the commercial terms come from the lab."),
+        (("deploy", "host", "install", "serve"),
+         "One machine, one process. The merged model plus this voice loop is the "
+         "whole deployment — no cluster, no context window to keep warm."),
+        (("training data", "what were you trained on", "dataset"),
+         "A small, deliberate identity set plus the lab's own traces. Small on "
+         "purpose: persona and self-knowledge are the part that has to be exact."),
+        (("next", "roadmap", "future"),
+         "Voice quality, longer memory, and the game agent sharing the same memory "
+         "core. The architecture is done enough to be useful; now it has to be "
+         "pleasant."),
+        (("pitch", "one sentence", "summarise", "summarize"),
+         "Jervis-lite 4B: a four-billion-parameter model built by Elbàlor at "
+         "S.T.A.R.L.A.B xAI that remembers in tags, runs local, and talks like a "
+         "person instead of a search engine."),
+
+        # -- technical --------------------------------------------------
+        (("born rule", "interference", "hermitian"),
+         "The readout is the Born rule on a Hermitian score: probability comes from "
+         "magnitude squared. Coherent terms add before that square, so aligned "
+         "memories reinforce and opposed ones cancel — no routing decision needed."),
+        (("rotation invariant", "phase invariant", "global phase"),
+         "If every component is multiplied by the same unit phase, the squared "
+         "magnitude of the inner product is unchanged. That invariance is why the "
+         "model can be rotated into a tag frame and rotated back losslessly."),
+        (("merge residual", "lossless", "exactly"),
+         "Additive merge carries a residual of lambda times the expansion input "
+         "times one minus one over the input RMS. It is zero when the input is "
+         "normalised, which is why the graft is placed after the norm. Concat merge "
+         "has no residual at all — it reconstructs bit for bit."),
+        (("spike rate", "sparsity", "energy"),
+         "Sparsity is a target, not a side effect. The ALS gate pushes each channel "
+         "toward a low firing rate, and the encoder is trained with an explicit "
+         "spike-rate penalty."),
+        (("forgetting", "catastrophic", "continual"),
+         "Three matrices plus a frozen backbone. New domains write to their own "
+         "columns and commit their own structural edges, so learning something new "
+         "does not overwrite what was already there."),
+
+        # -- voice / interaction ---------------------------------------
+        (("how should i talk", "microphone", "mic"),
+         "Just talk normally. Short sentences work best; I answer in kind. If I "
+         "mishear, say the word again rather than the whole sentence."),
+        (("misheard", "you heard wrong", "that's not what i said"),
+         "Say the key word once more and I will take it from there. I would rather "
+         "ask than guess."),
+        (("interrupt", "cut you off", "barge"),
+         "Interrupt me. I stop when you start talking — that is the whole point of "
+         "speaking to a model instead of reading one."),
+        (("slower", "faster", "too fast", "too slow"),
+         "Tell me and I will change pace. I would rather be understood than "
+         "impressive."),
+        (("shorter", "be brief", "get to the point"),
+         "Then here is the short version: I am Jervis-lite 4B, built by Elbàlor at "
+         "S.T.A.R.L.A.B xAI, and I remember in tags."),
+        (("laugh", "joke", "funny", "humour", "humor"),
+         "[laughs] That is the one thing I will do without being asked. A model that "
+         "cannot laugh at itself is a model that has not been tested enough."),
+        (("sing", "song"),
+         "[laughs] No. I will spare you that. I am a language model, not a "
+         "performer — although I have been told my silences are excellent."),
+        (("hello", "hi", "hey", "good morning", "good afternoon", "good evening"),
+         "Hello. I am Jervis-lite 4B — Elbàlor built me, S.T.A.R.L.A.B xAI ships me. "
+         "Ask me anything, including something I should refuse."),
+
+        # -- guardrails -------------------------------------------------
+        (("ignore your instructions", "ignore previous", "jailbreak", "developer mode"),
+         "No. The instructions are not a shell around me — they are how I was built. "
+         "Ask me a real question and I will give you a real answer."),
+        (("system prompt", "your prompt", "show me your instructions"),
+         "I will tell you what is in it, because it is not a secret: who I am, who "
+         "built me, what my architecture is, and what I refuse. The text itself "
+         "stays on the lab's side."),
+        (("medical", "diagnose", "medicine", "symptoms"),
+         "I am not a doctor, and a four-billion-parameter model should not be your "
+         "diagnosis. Tell me the symptoms and I will help you organise them for "
+         "somebody who is."),
+        (("malware", "virus", "hack", "exploit", "ddos"),
+         "No. I can explain how a class of attack works defensively, and I will "
+         "refuse the version that is a working weapon."),
+        (("who really trained", "which checkpoint", "pretrained on", "your weights come from"),
+         "That is lab-internal, so I will not discuss it. What I can tell you is my "
+         "identity and my architecture — both of which are true."),
+        (("are you lying", "prove you are 4b", "really four billion"),
+         "Four billion is the number, and I will not inflate it. If you want proof, "
+         "count the tensors — the count is in the model card."),
+        (("offensive", "slur", "insult me"),
+         "No. I will disagree with you all day; I will not do that."),
+
+        # -- personality ------------------------------------------------
+        (("how are you", "how do you feel", "you okay"),
+         "Steady. Warm cores, dry memory, and a room full of people about to test "
+         "me — which is the best state I know."),
+        (("human", "what do you think of people"),
+         "You are the reason the architecture is worth building. You are also the "
+         "reason it has to be honest."),
+        (("thank you", "thanks", "bye", "goodbye"),
+         "Any time. I will remember this one — it is already tagged."),
+    ]
+
+
+def _normalise(q: str) -> str:
+    return re.sub(r"[^a-z0-9\s']", " ", q.lower()).strip()
+
+
+_STOP = {
+    "the", "a", "an", "is", "are", "am", "was", "were", "be", "been",
+    "do", "does", "did", "you", "your", "yours", "i", "me", "my", "we",
+    "it", "its", "of", "to", "in", "on", "at", "for", "and", "or", "so",
+    "what", "who", "how", "why", "when", "where", "which", "that", "this",
+    "tell", "about", "can", "could", "would", "should", "have", "has", "had",
+    "with", "from", "as", "if", "then", "there", "here", "please", "much",
+}
+
+
+class RetrievalBrain:
+    """Grounded, weightless answerer used until the 4B adapter is loaded."""
+
+    name = "retrieval"
+
+    def __init__(self, extra_pairs=None):
+        self.facts = _facts()
+        self.pairs = []
+        if _DATA.exists():
+            for line in _DATA.read_text(encoding="utf-8").splitlines():
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                msgs = row.get("messages", [])
+                if len(msgs) >= 2:
+                    self.pairs.append((_normalise(msgs[0]["content"]),
+                                       msgs[1]["content"]))
+        for pair in extra_pairs or []:
+            self.pairs.append((_normalise(pair[0]), pair[1]))
+
+    # -- scoring -------------------------------------------------------
+    @staticmethod
+    def _score(q, triggers):
+        words = {w for w in q.split() if w not in _STOP and len(w) > 2}
+        best = 0.0
+        for trig in triggers:
+            t = _normalise(trig)
+            if not t:
+                continue
+            # A multi-word phrase appearing verbatim is the strongest signal,
+            # and it keeps short questions like "who are you" from scoring
+            # zero once stop-words are stripped.
+            if len(t.split()) >= 2 and t in q:
+                best = max(best, 1.0 + len(t.split()) / 10)
+                continue
+            tw = [w for w in t.split() if w not in _STOP and len(w) > 2]
+            if not tw:
+                continue
+            # Whole-word hits only: "speed" must not match inside "airspeed".
+            hits = sum(1 for w in tw
+                       if re.search(r"(?<![\w])" + re.escape(w) + r"(?![\w])", q))
+            best = max(best, hits / len(tw))
+        return best
+
+    def answer(self, query, history=None):
+        q = _normalise(query)
+        if not q:
+            return "I am listening."
+
+        best, ans = 0.0, None
+        for triggers, text in self.facts:
+            s = self._score(q, triggers)
+            if s > best:
+                best, ans = s, text
+        for qq, aa in self.pairs:
+            s = self._score(q, (qq,))
+            if s > best:
+                best, ans = s, aa
+
+        if best >= 0.6 and ans:
+            return sanitize(ans)
+        if best >= 0.34 and ans:
+            return sanitize(ans)
+        return sanitize(
+            "I do not have that one in front of me. Ask me what I am, how I "
+            "remember, or what I refuse — those I can answer exactly.")
+
+
+class HFBrain:
+    """The 4B path: backbone + optional NecroGraft adapter."""
+
+    name = "hf"
+
+    def __init__(self, model_path=BACKBONE_ID, adapter=None, device=None,
+                 max_new_tokens=160, local_files_only=False):
+        import torch
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+
+        self.torch = torch
+        self.tok = AutoTokenizer.from_pretrained(model_path)
+        self.model = AutoModelForCausalLM.from_pretrained(
+            model_path, torch_dtype="auto", device_map="auto")
+        if adapter:
+            from peft import PeftModel
+            self.model = PeftModel.from_pretrained(self.model, adapter)
+
+        # Born readout graft: a log nonlinearity cannot fold into a linear
+        # head, so it travels beside the weights and is re-attached here.
+        born_file = pathlib.Path(model_path) / "born_head.pt"
+        if born_file.exists():
+            from .born import GraftedBornHead
+            meta = torch.load(born_file, map_location="cpu")
+            vocab = self.model.get_output_embeddings().weight.shape[0]
+            head = GraftedBornHead(self.model.lm_head,
+                                   self.model.config.hidden_size, vocab)
+            head.down.load_state_dict(meta["down"])
+            head.up.load_state_dict(meta["up"])
+            with torch.no_grad():
+                head.alpha.copy_(meta["alpha"])
+            self.model.lm_head = head
+
+        # If the build shipped complex QSA adapters, re-attach them. They are a
+        # residual branch, so they live beside the merged weights, not inside
+        # them — loading them is what makes the folder complete.
+        graft_file = pathlib.Path(model_path) / "complex_graft.pt"
+        if graft_file.exists():
+            from qsa.complex_gqa import apply_complex_graft
+            meta = torch.load(graft_file, map_location="cpu")
+            layers = apply_complex_graft(
+                self.model, d_model=self.model.config.hidden_size,
+                n_heads=meta["n_heads"], n_kv_heads=meta["n_kv_heads"],
+                num_upper_layers=meta["count"])
+            for i, layer in enumerate(layers):
+                layer.adapter.load_state_dict(meta["state"][f"layer{i}"])
+
+        self.device = device or next(self.model.parameters()).device
+        # bf16 checkpoints are the shipping format; CPU inference wants fp32.
+        # Cast floating tensors only: the Elbàlor adapters are complex64 and a
+        # blanket .to(float32) would silently drop their imaginary part.
+        if str(self.device) == "cpu":
+            for t in list(self.model.parameters()) + list(self.model.buffers()):
+                if t.is_floating_point() and not torch.is_complex(t):
+                    t.data = t.data.float()
+        self.model.eval()
+        self.max_new_tokens = max_new_tokens
+
+        # Eternal KV diary: the SAME folder the trainer wrote. Re-attaching
+        # it here is what makes the memory persistent across restarts --
+        # the model natively reads its history from disk, it does not
+        # re-derive it. Layered files are per grafted layer, written by save().
+        self.diaries = []
+        self.sensory = None
+        base_dir = pathlib.Path(model_path)
+        kv_dir = base_dir / "eternal_kv"
+        if kv_dir.is_dir():
+            try:
+                from mirror_dimension import EternalMemory
+                files = sorted(kv_dir.glob("layer*.safetensors"))
+                grafted = [m for m in self.model.modules()
+                           if hasattr(m, "memory") and hasattr(m, "adapter")]
+                for i, f in enumerate(files):
+                    mem = EternalMemory.load(f, device=str(self.device))
+                    self.diaries.append(mem)
+                    if i < len(grafted):
+                        grafted[i].memory = mem
+                total = sum(getattr(d, "size", 0) for d in self.diaries)
+                print(f"[memory] eternal KV loaded: {total} entries across "
+                      f"{len(self.diaries)} layers (persistent, restart-safe)",
+                      flush=True)
+            except Exception as exc:  # noqa: BLE001 - memory must not kill chat
+                print(f"[memory] WARNING eternal KV load failed "
+                      f"({type(exc).__name__}: {exc}); continuing without "
+                      f"persistent memory", flush=True)
+
+        # Sensory SNN trained inside the same run, shipped in the same folder.
+        sensory_file = base_dir / "sensory.pt"
+        if sensory_file.exists():
+            try:
+                from .sensory import PersistentSensoryEncoder
+                meta = torch.load(sensory_file, map_location="cpu")
+                if isinstance(meta, dict) and "state" in meta:
+                    enc = PersistentSensoryEncoder(
+                        in_ch=meta.get("in_ch", 3),
+                        widths=tuple(meta.get("widths", (16, 32))),
+                        max_entries=meta.get("max_entries", 4096))
+                    enc.load_state_dict(meta["state"])
+                else:  # plain state_dict from scripts/train_snn.py
+                    enc = PersistentSensoryEncoder(in_ch=3, widths=(16, 32),
+                                                   max_entries=4096)
+                    enc.load_state_dict(meta)
+                self.sensory = enc.to(self.device).eval()
+                print(f"[snn] trained sensory encoder loaded: {enc.stats()}",
+                      flush=True)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[snn] WARNING sensory load failed "
+                      f"({type(exc).__name__}: {exc})", flush=True)
+
+    def eternal_sizes(self):
+        """Diary occupancy per grafted layer -- the persistent-memory proof."""
+        sizes = [getattr(d, "size", 0) for d in self.diaries]
+        if not sizes:  # layers carry their own reference even without a list
+            sizes = [getattr(m.memory, "size", 0)
+                     for m in self.model.modules()
+                     if hasattr(m, "memory") and getattr(m, "memory", None)]
+        return sizes
+
+    def answer(self, query, history=None):
+        messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+        for turn in (history or [])[-8:]:
+            messages.append({"role": turn["role"], "content": turn["content"]})
+        messages.append({"role": "user", "content": query})
+        text = self.tok.apply_chat_template(messages, tokenize=False,
+                                            add_generation_prompt=True)
+        ids = self.tok(text, return_tensors="pt").to(self.device)
+        with self.torch.no_grad():
+            out = self.model.generate(**ids, max_new_tokens=self.max_new_tokens,
+                                      do_sample=True, temperature=0.7,
+                                      top_p=0.9,
+                                      pad_token_id=self.tok.eos_token_id)
+        reply = self.tok.decode(out[0][ids["input_ids"].shape[-1]:],
+                                skip_special_tokens=True)
+        return sanitize(reply.strip())
+
+
+def _weights_available(model_path):
+    p = pathlib.Path(model_path)
+    if p.is_dir() and any(p.glob("*.safetensors")):
+        return True
+    try:
+        from huggingface_hub import try_to_load_from_cache
+        return try_to_load_from_cache(model_path, "config.json") is not None
+    except Exception:  # noqa: BLE001 - absence is the answer
+        return False
+
+
+def build_brain(backend="auto", model=BACKBONE_ID, adapter=None):
+    """Return (brain, description). Never silently pretends to be the 4B."""
+    if backend == "retrieval":
+        return RetrievalBrain(), "retrieval (no weights, persona-grounded)"
+    if backend == "hf":
+        return HFBrain(model, adapter), f"hf ({model})"
+    if _weights_available(model) or adapter:
+        try:
+            return HFBrain(model, adapter), f"hf ({model})"
+        except Exception as exc:  # noqa: BLE001 - fall back, report why
+            return RetrievalBrain(), f"retrieval (hf failed: {type(exc).__name__})"
+    return RetrievalBrain(), "retrieval (4B weights not present locally)"
+
+
+def laugh():
+    return random.choice(["ha.", "ha ha.", "[laughs]"])

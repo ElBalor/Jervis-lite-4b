@@ -1,0 +1,499 @@
+"""Generate both Colab notebooks from one spec.
+
+Kept as a script so the notebooks are reproducible and diffable instead of JSON
+blobs nobody can review. Run:  python colab/_build_notebook.py
+
+The 0.5B and 4B notebooks share every cell that is not about the model, so the
+two cannot drift apart the way hand-edited copies do. Anything that differs
+(model id, data files, batch size, notes) lives in ``SPECS`` at the bottom.
+"""
+
+import json
+import pathlib
+
+CELLS = []
+
+
+def md(text):
+    CELLS.append({
+        "cell_type": "markdown",
+        "metadata": {},
+        "source": text.strip("\n").splitlines(True),
+    })
+
+
+def code(text):
+    CELLS.append({
+        "cell_type": "code",
+        "execution_count": None,
+        "metadata": {},
+        "outputs": [],
+        "source": text.strip("\n").splitlines(True),
+    })
+
+
+def fill(text, spec):
+    """Substitute @TOKENS@ so no cell needs f-string brace escaping."""
+    for key, value in spec.items():
+        text = text.replace(f"@{key}@", str(value))
+    return text.strip("\n")
+
+
+def build(spec):
+    global CELLS
+    CELLS = []
+    P = lambda text: fill(text, spec)
+
+    md(P("""
+# @TITLE@
+
+**Flagship model of S.T.A.R.L.A.B xAI, created by Elbàlor.**
+
+@PITCH@
+
+- base: `@MODEL@`@MODEL_NOTE@
+- stack: `qsa-attention` · `mirror-dimension` · `elbalor-neuron` · `necrograft`, all from PyPI
+- graft: NecroGraft on the projections + complex QSA + Elbàlor neuron on the top 4 layers + Born readout on the LM head
+- optimiser: AdamW + OneCycle, gradient reserve **off** (nothing to conserve during pretraining)
+
+**What goes to Drive:** ONE merged model -- base + best-epoch graft folded
+into a single weight set, with the Eternal KV diary, born head, complex
+adapters and sensory SNN inside the same folder -- plus the neural maps
+(`therma`, `causality`, `mirror_dimension`), the training curves, and
+`metrics.json`. The run folder lives on Drive from the first write, so a
+dropped runtime costs you nothing that was already saved.
+
+@RUNTIME_NOTE@
+"""))
+
+    code("""
+!nvidia-smi
+import torch
+print("torch      :", torch.__version__)
+print("bf16       :", torch.cuda.is_bf16_supported())
+print("device     :", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU")
+""")
+
+    md("""
+## 1. Mount Drive
+
+Your data lives here, and the run's artifacts go back here.
+""")
+
+    code("""
+from google.colab import drive
+drive.mount("/content/drive")
+
+from pathlib import Path
+
+# Edit only if your folder is nested differently.
+DRIVE_ROOT = Path("/content/drive/MyDrive")
+print("Drive root:", DRIVE_ROOT, "exists:", DRIVE_ROOT.exists())
+for child in sorted(DRIVE_ROOT.iterdir())[:20]:
+    print("  ", child.name)
+""")
+
+    md(P("""
+## 2. Install the stack
+
+`necrograft>=0.2.3` / `qsa-attention>=0.3.5` / `elbalor-neuron>=0.2.6` /
+`mirror-dimension>=0.3.3`: the graft is born on the base layer's device,
+NecroMerge probes on the graft's own device/dtype (so a bf16 GPU merge no
+longer dies on a CPU probe), the complex path keeps its imaginary part
+through a dtype cast, and the Elbàlor core keeps the float32 state
+`torch.complex` needs. The Eternal KV diary is wired into the complex
+layers: every forward reads persistent memory and commits its KV write.
+
+You do not need to remember those numbers — they are simply the latest.
+"""))
+
+    code("""
+!pip install -q "transformers>=4.44,<5" "accelerate>=0.33" "peft>=0.11" safetensors bitsandbytes matplotlib
+!pip install -q "qsa-attention>=0.3.5" "elbalor-neuron>=0.2.6" "mirror-dimension>=0.3.3" "necrograft>=0.2.3"
+!python -c "import qsa, elbalor, mirror_dimension, necrograft as n; print('qsa', qsa.__version__); print('elbalor', elbalor.__version__); print('mirror_dimension', mirror_dimension.__version__); print('necrograft', n.__version__)"
+""")
+
+    md("""
+## 3. Get the code — no zip
+
+The project folder itself is on your Drive, so it is **copied** here, not
+unzipped. The copy skips `runs/`, `__pycache__`, `.git` and any `*.pt` /
+`*.safetensors`, so a Drive folder holding old checkpoints does not drag them
+onto the VM.
+
+It finds the folder by looking for one that contains `jervis/train.py`.
+""")
+
+    code("""
+import pathlib, shutil
+
+candidates = [DRIVE_ROOT]
+for depth in ("*", "*/*", "*/*/*"):
+    candidates += [p for p in DRIVE_ROOT.glob(depth) if p.is_dir()]
+
+project = next((p for p in candidates if (p / "jervis" / "train.py").exists()), None)
+if project is None:
+    print("Looked in:", *[str(c) for c in candidates[:15]], sep="\\n  ")
+    raise SystemExit("project folder not found on Drive - put Jervis-lite-4b on Drive first")
+
+DEST = pathlib.Path("/content/Jervis-lite-4b")
+if DEST.exists():
+    shutil.rmtree(DEST)
+shutil.copytree(
+    project, DEST, dirs_exist_ok=True,
+    ignore=shutil.ignore_patterns("runs", "__pycache__", ".git", "*.pt", "*.safetensors"),
+)
+print("project :", project)
+print("copied  :", DEST)
+print("files   :", sum(1 for _ in DEST.rglob("*.py")), "python files")
+
+%cd /content/Jervis-lite-4b
+!ls
+""")
+
+    md(P("""
+## 4. Prove the stack is the installed one
+
+`--dry-run` prints every package's version **and `__file__`**, so you can see
+they resolve to `site-packages` and not to the copied project folder.
+"""))
+
+    code(P("""
+!python scripts/train_jervis.py @DRYRUN@
+"""))
+
+    code("""
+!python scripts/selftest_arch.py
+""")
+
+    md(P("""
+## 5. Find your data on Drive
+
+@DATA_MD@
+"""))
+
+    code(P("""
+import pathlib, shutil
+
+FILES = [@DATA_FILES@]
+dst = pathlib.Path("/content/data")
+dst.mkdir(parents=True, exist_ok=True)
+
+rows_total = 0
+for name in FILES:
+    cands = [DEST / "data" / name,
+             DRIVE_ROOT / name,
+             DRIVE_ROOT / "data" / name]
+    cands += [p for d in ("*", "*/*", "*/*/*")
+              for p in DRIVE_ROOT.glob(f"{d}/data/{name}")][:5]
+    src = next((p for p in cands if p.exists()), None)
+    if src is None:
+        raise SystemExit(f"{name} not found on Drive - fix the path above")
+    shutil.copy(src, dst / name)
+    rows = sum(1 for ln in (dst / name).read_text(encoding="utf-8").splitlines() if ln.strip())
+    rows_total += rows
+    print(f"  {name:24s} {rows:5d} rows  <- {src}")
+
+print("total rows:", rows_total)
+assert rows_total > 8, "need more than 8 rows to hold out a validation split"
+"""))
+
+    md(P("""
+## 6. Train
+
+@TRAIN_MD@
+
+Only the held-out split decides what is "best", so `best.pt` is written **only
+when validation loss improves** -- typically a handful of times per run, not
+once per epoch.
+
+**Merge is mandatory and on by default:** after the last epoch the trainer
+restores the best-epoch weights and folds the graft into ONE merged model
+in `$RUN/merged` -- base + best graft, Eternal KV diary persisted inside,
+sensory SNN trained in this same run -- then reloads it through HFBrain
+and proves multi-turn chat before exiting. The run folder already lives
+on Drive, so every write is durable from the first byte.
+"""))
+
+    code(P("""
+RUN = "@RUN@"
+import pathlib
+pathlib.Path(RUN).mkdir(parents=True, exist_ok=True)
+
+!python -u -m jervis.train @TRAIN_ARGS@ --merge --snn --out $RUN 2>&1 | tee @LOG@
+"""))
+
+    md("""
+## 7. Check it actually learned
+
+`loss_after` must be **below** `loss_before`, and `best_val` should be below the
+first epoch's validation loss. If not, stop here rather than shipping weights.
+""")
+
+    code("""
+import json, pathlib
+m = json.loads(pathlib.Path(RUN, "metrics.json").read_text())
+print(f"eval before : {m['loss_before']:.4f}")
+print(f"eval after  : {m['loss_after']:.4f}   delta {m['loss_after']-m['loss_before']:+.4f}")
+print(f"best val    : {m['best_val']}  (epoch {m['best_epoch']})")
+print(f"split       : {m['eval_split']}")
+print(f"merged from : epoch {m.get('merged_from_epoch')}  -> {m.get('merged_dir')}")
+print(f"eternal kv  : {m.get('eternal_kv_sizes')} entries/layer")
+print(f"chat proof  : {m.get('chat_proof')}  (reload + multi-turn, in-trainer)")
+print()
+for h in m["history"]:
+    print(f"  epoch {h['epoch']:2d}  loss {h['loss']:.4f}  val {h.get('val')}")
+""")
+
+    if spec.get("AGENT_MD"):
+        md(P("@AGENT_MD@"))
+        code(AGENT_LOOP_CELL)
+
+    md("""
+## 8. Render the neural maps and curves
+
+`dashboard` draws whatever the run can support: the Elbàlor thermal wall, the
+causal wiring, the mirror-dimension KV map, and the 2×2 training curves.
+""")
+
+    code("""
+import shutil
+!python -m jervis.viz --run $RUN
+print()
+for p in sorted(pathlib.Path(RUN, "viz").glob("*.png")):
+    print(f"  {p.name:22s} {p.stat().st_size/1024:8.1f} KB")
+""")
+
+    md("""
+## 9. Verify the merged model on Drive (it trained there)
+
+The run folder already IS on Drive, so there is no copy step to lose things
+in. This cell verifies the ONE merged model is complete -- plain weights
+plus born head, complex adapters, Eternal KV diary and sensory SNN, all
+inside `merged/` -- and prints sizes so a silent multi-GB surprise is
+visible. `best.pt` stays beside it as the training artifact; the merged
+folder is the deliverable.
+""")
+
+    code(P("""
+import pathlib
+
+run = pathlib.Path(RUN)
+merged = run / "merged"
+for name in ["config.json", "born_head.pt", "complex_graft.pt", "sensory.pt", "model_card.md"]:
+    p = merged / name
+    print(f"  merged/{name:22s} {p.stat().st_size/1e6:7.1f} MB" if p.exists() else f"  merged/{name:22s} MISSING")
+kv = merged / "eternal_kv"
+if kv.exists():
+    print(f"  merged/eternal_kv        {len(list(kv.glob('layer*.safetensors')))} diary files, {sum(f.stat().st_size for f in kv.glob('*'))/1e6:.1f} MB")
+else:
+    print("  merged/eternal_kv        MISSING")
+assert (merged / "config.json").exists(), "merged/ missing -- training did not merge; check train.log"
+
+for name in ["best.pt", "metrics.json"]:
+    p = run / name
+    if p.exists():
+        print(f"  {name:26s} {p.stat().st_size/1e6:7.1f} MB")
+print("\\nRun folder (on Drive):", run)
+print("total:", f"{sum(f.stat().st_size for f in run.rglob('*') if f.is_file())/1e6:.1f} MB")
+print("copy this whole merged/ folder anywhere to talk to the model")
+"""))
+
+    md("""
+## 10. Look at the run
+
+Displayed inline so you can judge it without downloading anything.
+""")
+
+    code("""
+from IPython.display import Image, display
+for name in ["training.png", "therma.png", "causality.png", "mirror_dimension.png"]:
+    p = pathlib.Path(RUN, "viz", name)
+    if p.exists():
+        print(name)
+        display(Image(filename=str(p), width=760))
+""")
+
+    md(P("""
+## 11. The merged model -- one model, already produced
+
+Merging happens in the training process that holds the **trained** weights
+(it is mandatory and on by default; `--no-merge` exists only for debugging).
+Step 6 already passed `--merge`, so `merged/` is on Drive: base + best-epoch
+graft folded into one weight set, roughly @MERGE_SIZE@, with
+`complex_graft.pt`, `born_head.pt`, `eternal_kv/` and `sensory.pt` inside
+the same folder. Load it once with HFBrain (or plain
+`AutoModelForCausalLM.from_pretrained` for the weights alone) and talk.
+"""))
+
+    md("""
+## Meanwhile -- the SNN trains inside this run
+
+No second process: the Whisper sensory encoder trains **inside** the same
+trainer (a few self-supervised steps per epoch, logged as `[snn]` lines),
+and its state ships inside `merged/sensory.pt`. HFBrain loads it and the
+eyes see through the trained encoder. `scripts/train_snn.py` remains as a
+standalone utility for camera experimentation, but nothing here needs it.
+""")
+
+    md(P("""
+## 12. Talk to it
+
+The trainer already reloaded `merged/` and proved multi-turn chat (`[chat]`
+lines + `chat_proof` in metrics). Now run it yourself: first the scripted
+3-turn smoke (a name introduced in turn 2 must be carried to turn 3), then
+uncomment the REPL line for a real multi-turn conversation -- just like
+any other chat LLM, except every turn commits to the persistent Eternal
+KV diary stored in the folder.
+"""))
+
+    code(P("""
+!python -u -m jervis.chat --model $RUN/merged --smoke
+# Real conversation (uncomment, then run the cell):
+# !python -u -m jervis.chat --model $RUN/merged
+"""))
+
+    code(P("""
+# Optional: push the merged model to the Hub instead of/in addition to Drive
+# from huggingface_hub import HfApi, login
+# login()
+# HfApi().upload_folder(folder_path=str(pathlib.Path(RUN) / "merged"),
+#                     path_in_repo="merged",
+#                     repo_id="YOUR_USER/@HUB_REPO@", repo_type="model")
+"""))
+
+    nb = {
+        "cells": CELLS,
+        "metadata": {
+            "accelerator": "GPU",
+            "colab": {"provenance": [], "toc_visible": True},
+            "kernelspec": {"display_name": "Python 3", "name": "python3"},
+            "language_info": {"name": "python"},
+        },
+        "nbformat": 4,
+        "nbformat_minor": 0,
+    }
+    path = pathlib.Path(__file__).with_name(spec["file"])
+    path.write_text(json.dumps(nb, indent=1), encoding="utf-8")
+    print("wrote", path.name, "cells:", len(CELLS))
+
+
+# Shared by both notebooks so the agent-loop proof cannot drift between them.
+# Cell 7b in both: after the "did it learn" check, before rendering/export.
+AGENT_LOOP_CELL = """\
+import json
+from jervis.agent import build_tools, parse_action
+
+tools = build_tools(workspace="/content/agent_ws")
+print("tools:", json.dumps(tools.describe(), indent=None)[:300])
+
+result = tools.call("calc", {"expr": "23*19"})
+print("calc  :", result)
+assert result["ok"] and "437" in str(result.get("result")), "calc tool is broken"
+
+action = parse_action('{"action": "tool", "tool": "calc", "args": {"expr": "2+2"}}')
+print("parsed:", action)
+assert action and action["tool"] == "calc", "the routing envelope does not parse"
+
+plain = parse_action("I am Jervis, and I am listening.")
+assert plain is None, "a plain reply must not be read as a tool call"
+print("OK: tool registry, envelope parsing and plain-reply detection all work")"""
+
+
+CONVERSATIONAL = {
+    "file": "JERVIS_LITE_0.5B.ipynb",
+    "TITLE": "JERVIS-LITE 0.5B — conversational training",
+    "PITCH": (
+        "This notebook trains the **0.5B conversational model** end to end on\n"
+        "Colab and keeps only what is worth keeping on your Drive."
+    ),
+    "MODEL": "Qwen/Qwen2.5-0.5B-Instruct",
+    "MODEL_NOTE": " — it **talks**; no tool calls, no agent loop",
+    "RUNTIME_NOTE": "Runtime → Change runtime type → **T4 GPU** is enough.",
+    "DRYRUN": "--size 0.5b --dry-run",
+    "DATA_MD": (
+        "The trainer takes any JSONL of "
+        '`{"messages": [{"role": ..., "content": ...}]}`.\n'
+        "This cell locates `jervis_sft_0.5b.jsonl` on the mounted Drive and copies it to\n"
+        "the VM, so a Drive hiccup cannot abort a 40-minute run.\n\n"
+        "That is the 0.5B persona variant (built by `scripts/make_sft_0p5b.py`): same 337 "
+        "conversations, but the system prompt and the 22 size/identity answers say half a "
+        "billion parameters. Train on the canonical `jervis_sft.jsonl` here and the small "
+        "model learns to claim it is 4B."
+    ),
+    "DATA_FILES": '"jervis_sft_0.5b.jsonl"',
+    "RUN": "/content/drive/MyDrive/jervis-runs/jervis-0.5b",
+    "LOG": "/content/train_0.5b.log",
+    "TRAIN_MD": "Expect roughly 1-2 s per optimizer step on a T4 for 0.5B.",
+    "TRAIN_ARGS": """\
+    --model Qwen/Qwen2.5-0.5B-Instruct --data /content/data/jervis_sft_0.5b.jsonl --epochs 12 --lr 5e-4 --batch 4 --grad-accum 4 --expansion-dim 128 --variant learned --complex-graft 4 --born-head --max-len 512 --val-frac 0.15 """,
+    "EXPORT_NAME": "jervis-0.5b",
+    "MERGE_SIZE": "~1 GB",
+    "HUB_REPO": "jervis-lite-0.5b",
+    "AGENT_MD": """
+## 7b. Prove the agent loop runs
+
+This 0.5B model only talks -- it was not trained to emit tool calls -- but the
+same `jervis.agent` code ships with both models, so check it here too. No
+weights needed: this catches a broken tool registry before it costs you a
+merge-and-reload cycle later.
+""",
+}
+
+AGENTIC = {
+    "file": "JERVIS_LITE_4B.ipynb",
+    "TITLE": "JERVIS-LITE 4B — agentic training",
+    "PITCH": (
+        "This notebook trains the **4B agentic model** end to end on Colab and\n"
+        "keeps only what is worth keeping on your Drive.\n\n"
+        "Agentic means it keeps the instruct checkpoint's tool-calling: it decides\n"
+        "per turn whether to answer, call a tool (`calc`, `time`, `eyes`,\n"
+        "`remember`, `recall`, `write_file`, `read_file`) or think first, then\n"
+        "speaks. `data/routing_sft.jsonl` teaches that envelope; `jervis/agent.py`\n"
+        "is the loop that executes it."
+    ),
+    "MODEL": "Qwen/Qwen3-4B-Instruct-2507",
+    "MODEL_NOTE": ", kept in bf16 — **not** 4-bit",
+    "RUNTIME_NOTE": (
+        "Runtime → Change runtime type → **T4 GPU** works at batch 1 with\n"
+        "gradient checkpointing. An **A100** makes this comfortable; if a T4 runs\n"
+        "out of memory, lower `--max-len` to 512 before anything else.\n\n"
+        "**Why not 4-bit:** `--load-in-4bit` exists and the preset defaults to it,\n"
+        "but the NecroGraft wraps `nn.Linear` and copies its weights — quantized\n"
+        "layers do not survive that copy, so the graft would silently do nothing.\n"
+        "This notebook therefore passes `--no-4bit` and trains in bf16, which is\n"
+        "the path that has been verified."
+    ),
+    "DRYRUN": "--size 4b --no-4bit --dry-run",
+    "DATA_MD": (
+        "Two files this time: `jervis_sft.jsonl` for voice, and\n"
+        "`routing_sft.jsonl` for the tool/think envelope. Both are copied to the\n"
+        "VM, and the row count of each is printed so a truncated upload is visible\n"
+        "before you pay for the epochs."
+    ),
+    "DATA_FILES": '"jervis_sft.jsonl", "routing_sft.jsonl"',
+    "RUN": "/content/drive/MyDrive/jervis-runs/jervis-4b",
+    "LOG": "/content/train_4b.log",
+    "TRAIN_MD": (
+        "Four epochs, not twelve: 4B overfits 130 rows almost immediately, and\n"
+        "`best.pt` follows validation loss anyway. Expect roughly 3-5 s per\n"
+        "optimizer step on a T4 — a few tens of minutes total, not hours."
+    ),
+    "TRAIN_ARGS": """\
+    --model Qwen/Qwen3-4B-Instruct-2507  --data /content/data/jervis_sft.jsonl  --extra-data /content/data/routing_sft.jsonl  --epochs 4 --lr 2e-4 --batch 1 --grad-accum 16  --expansion-dim 128 --variant learned  --complex-graft 4 --born-head --max-len 1024  --val-frac 0.15 """,
+    "EXPORT_NAME": "jervis-4b",
+    "MERGE_SIZE": "~8 GB",
+    "HUB_REPO": "jervis-lite-4b",
+    "AGENT_MD": """
+## 7b. Prove the agent loop runs
+
+Training teaches the model to *emit* the envelope; this checks the code that
+*executes* it. No weights needed, so it catches a broken tool registry before
+you discover it after a merge.
+""",
+}
+
+
+if __name__ == "__main__":
+    build(CONVERSATIONAL)
+    build(AGENTIC)

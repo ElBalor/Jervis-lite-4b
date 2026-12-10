@@ -1,0 +1,151 @@
+# Training Jervis
+
+Two models, two purposes. Same stack, same command.
+
+| | `0.5b` | `4b` |
+|---|---|---|
+| Purpose | **conversational** — it talks | **agentic** — tool calls via `jervis.agent` |
+| Base | `Qwen/Qwen2.5-0.5B-Instruct` | `Qwen/Qwen3-4B-Instruct-2507` |
+| Agentic loop | **not used** | yes: `calc`, `time`, `eyes`, `remember`, `recall` |
+| VRAM (4-bit) | ~6 GB | ~10 GB |
+
+## What gets grafted
+
+Everything comes from `pip install`. No sibling folders, no vendored code:
+
+| Piece | Package | Class |
+|---|---|---|
+| attention | `qsa-attention` | `qsa.NematronBlock` (complex projective, memory-QSA) |
+| position | `mirror-dimension` | tag-native phase RoPE — address **and** resonance |
+| memory | `mirror-dimension` | Eternal KV, tag-addressed, layered |
+| neuron | `elbalor-neuron` | `elbalor.ElbalorNeuron` (ArchD) |
+| W-expansion | `necrograft` | `apply_necrograft` on attention/MLP projections |
+| LM head | local (`jervis/born.py`) | `GraftedBornHead` on the frozen Qwen head |
+
+Verify any time:
+
+```bash
+python scripts/train_jervis.py --size 4b --dry-run
+```
+
+It prints each package's version **and `__file__`**, so you can see they resolve
+to `site-packages`, not to a checkout.
+
+## Install
+
+```bash
+pip install "qsa-attention[neuron]" mirror-dimension elbalor-neuron necrograft
+pip install -r requirements.txt      # transformers, datasets, peft, ...
+```
+
+No version numbers to remember: the fixed builds are simply the latest on PyPI
+(`necrograft` 0.2.3, `qsa-attention` 0.3.5, `elbalor-neuron` 0.2.6,
+`mirror-dimension` 0.3.3). An environment that already holds an older copy is
+the one case pip will not touch on its own — there, upgrade it:
+
+```bash
+pip install -U qsa-attention elbalor-neuron necrograft mirror-dimension
+```
+
+Keep `transformers>=4.44,<5` (the notebooks pin it; transformers 5.x breaks
+this training path).
+
+## Train
+
+Merge is **mandatory and on by default**: the trainer restores the best
+validated epoch, folds the graft into ONE weight set, persists the Eternal
+KV diary + sensory SNN inside `merged/`, and reloads it to prove multi-turn
+chat (`[chat]` lines, `chat_proof` + `merged_from_epoch` in `metrics.json`).
+The Whisper SNN trains **inside the same run** (a few steps/epoch) — there is
+no separate SNN process. Point `--out` at Drive on Colab so every write is
+durable from the first byte.
+
+```bash
+# conversational
+python scripts/train_jervis.py --size 0.5b
+
+# agentic (bf16; 4-bit does not survive the graft's Linear copies)
+python scripts/train_jervis.py --size 4b --no-4bit
+```
+
+Equivalent explicit command (what the driver runs):
+
+```bash
+python -m jervis.train \
+  --model Qwen/Qwen3-4B-Instruct-2507 \
+  --epochs 4 --lr 2e-4 --batch 1 --grad-accum 16 \
+  --expansion-dim 128 --variant learned --complex-graft 4 \
+  --born-head --merge --snn --out runs/jervis-4b
+python -m jervis.chat --model runs/jervis-4b/merged
+```
+
+## Grafting onto a different base
+
+Any Hugging Face **decoder** transformer with `model.layers` works:
+
+```bash
+python -m jervis.train --model <org/model> --complex-graft 4 --born-head
+```
+
+`apply_complex_graft` handles the base's dtype itself: it matches the device
+always, but keeps complex parameters complex. This matters — a plain
+`layer.to(dtype=bf16)` flattens complex64 to bf16 and the graft dies on its
+first matmul. That is fixed in `qsa-attention >= 0.3.3` and
+`elbalor-neuron >= 0.2.5`, and covered by tests in both packages. NecroMerge
+also probes on the graft's own device/dtype (`necrograft >= 0.2.3`), so
+folding a bf16 GPU model no longer dies on a CPU probe.
+
+## Optimizer protocol
+
+- **Pretraining / first data: AdamW** (`lr=1e-3`, `wd=1e-2`).
+- **Continual learning: SGD, momentum 0.9** (`lr=1e-2`).
+- **Gradient reserve: off.** During a first pretraining there is no protected
+  subspace, so nothing can be blocked and the reserve must stay empty.
+
+## Verify a run actually learned
+
+`metrics.json` records loss before and after (now scored on held-out val
+rows, so the headline delta is honest):
+
+```bash
+cat runs/<out>/metrics.json     # loss_before/after, best_epoch, merged_from_epoch, chat_proof, eternal_kv_sizes, snn
+```
+
+A healthy first epoch moves `loss_after` **below** `loss_before`. If it rises,
+the graft is mis-scaled; the Born head is bounded to ~1% of the base logits per
+step for exactly that reason (unbounded, it reached 30% of the logit vector in
+one step and took eval loss from 2.75 to 5.50).
+
+## Windows note
+
+On Windows the CUDA DLL detach can fault *after* `graft.pt`,
+`complex_graft.pt` and `metrics.json` are written, so the process may exit
+`139` on a successful run. The driver detects the artifacts and reports success;
+on Linux / Colab the exit code is `0`. Nothing is lost — the checkpoint is
+already on disk.
+
+## Serve
+
+```bash
+# merged checkpoint (no adapter needed) -- talk to it right away
+python -m jervis.chat --model runs/jervis-4b/merged
+python -m jervis.server --backend hf --model runs/jervis-4b/merged
+```
+
+## Known issues
+
+`python -m jervis.train` currently reports `[device] cpu · float32` even though
+`torch.cuda.is_available()` is `True` in a bare interpreter, and a CPU run
+segfaults after more than a couple of optimizer steps.
+
+- 2 steps: completes, writes `graft.pt` / `complex_graft.pt` / `metrics.json`.
+- 8+ steps: `exit 139` mid-training.
+
+Verified not the cause: package imports (CUDA stays available after
+`import jervis.train`), the dtype bridge (fixed in `qsa 0.3.3` /
+`elbalor 0.2.5`), and the Born-head scale (bounded, measured 0.8% of base
+logits per step).
+
+Next diagnostic: run with `-X faulthandler` on 8 steps to get the C-level
+frame, and check whether the 4 GB card is being starved by the CUDA context
+init (the fallback to CPU happens before any allocation).

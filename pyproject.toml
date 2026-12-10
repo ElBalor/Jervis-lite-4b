@@ -1,0 +1,24 @@
+[project]
+name = "jervis-lite"
+version = "1.0.0"
+description = "Jervis-lite 4B — flagship conversational model of S.T.A.R.L.A.B xAI"
+requires-python = ">=3.10"
+dependencies = [
+    "torch",
+    "numpy",
+    "pillow",
+    # The architecture, installed from PyPI. Nothing is imported from a
+    # sibling folder any more.
+    "mirror-dimension>=0.3.3",
+    "qsa-attention>=0.3.5",
+    "necrograft>=0.2.3",
+    "elbalor-neuron>=0.2.6",
+]
+
+[project.optional-dependencies]
+train = ["transformers", "peft", "accelerate", "datasets", "safetensors"]
+voice = ["edge-tts"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

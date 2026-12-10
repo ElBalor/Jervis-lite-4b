@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Jervis-lite 4B · S.T.A.R.L.A.B xAI</title>
+<style>
+  :root{
+    --bg:#05070c; --panel:#0b1020; --line:#1d2740; --ink:#e8eefc;
+    --dim:#7f8db0; --hot:#37e0c0; --hot2:#5b8cff; --warn:#ffb84d;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; min-height:100vh; background:radial-gradient(1200px 700px at 50% -10%,#12203f 0%,var(--bg) 60%);
+    color:var(--ink); font:16px/1.5 "Segoe UI",system-ui,sans-serif;
+    display:flex; align-items:center; justify-content:center; padding:24px;
+  }
+  .shell{width:min(920px,100%);}
+  header{display:flex; align-items:baseline; justify-content:space-between; gap:16px; margin-bottom:18px}
+  h1{font-size:20px; letter-spacing:.06em; margin:0; font-weight:600}
+  h1 span{color:var(--hot)}
+  .badge{font-size:11px; letter-spacing:.14em; text-transform:uppercase; color:var(--dim);
+    border:1px solid var(--line); padding:6px 10px; border-radius:999px}
+  .stage{
+    background:linear-gradient(180deg,rgba(20,30,56,.9),rgba(8,12,24,.95));
+    border:1px solid var(--line); border-radius:20px; padding:26px;
+    box-shadow:0 30px 80px rgba(0,0,0,.55);
+  }
+  .orb{
+    width:170px; height:170px; margin:6px auto 22px; border-radius:50%;
+    background:radial-gradient(circle at 35% 30%,#2b4a7a,#0a1122 65%);
+    border:1px solid #24355c; position:relative; transition:.25s;
+  }
+  .orb::after{
+    content:""; position:absolute; inset:18px; border-radius:50%;
+    border:1px solid rgba(55,224,192,.25);
+  }
+  body.listening .orb{box-shadow:0 0 0 8px rgba(55,224,192,.08),0 0 60px rgba(55,224,192,.35); transform:scale(1.03)}
+  body.speaking .orb{box-shadow:0 0 0 8px rgba(91,140,255,.1),0 0 70px rgba(91,140,255,.4)}
+  .orb .dot{
+    position:absolute; inset:0; margin:auto; width:14px; height:14px; border-radius:50%;
+    background:var(--hot); opacity:.9; box-shadow:0 0 24px var(--hot);
+  }
+  body.listening .orb .dot{animation:pulse 1s infinite}
+  @keyframes pulse{0%,100%{transform:scale(1);opacity:.9}50%{transform:scale(1.9);opacity:.35}}
+  .transcript{min-height:132px; max-height:40vh; overflow:auto; padding:4px 2px}
+  .turn{margin:0 0 14px}
+  .who{font-size:11px; letter-spacing:.16em; text-transform:uppercase; color:var(--dim); margin-bottom:4px}
+  .you .text{color:#c9d6f2}
+  .jervis .text{color:#fff; font-size:18px}
+  .interim .text{color:#5d6b8c; font-style:italic}
+  .controls{display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-top:18px;
+    border-top:1px solid var(--line); padding-top:18px}
+  button{
+    font:inherit; cursor:pointer; border-radius:12px; border:1px solid var(--line);
+    background:#101a30; color:var(--ink); padding:12px 18px; transition:.15s;
+  }
+  button:hover{border-color:#33507f; transform:translateY(-1px)}
+  button.primary{background:linear-gradient(180deg,#1fbfa5,#12907c); border:none; color:#02120f; font-weight:700}
+  button.stop{background:#2a1620; border-color:#5b2436; color:#ffb3c6}
+  input[type=text]{
+    flex:1; min-width:220px; font:inherit; color:var(--ink); background:#0a1224;
+    border:1px solid var(--line); border-radius:12px; padding:12px 14px;
+  }
+  select{font:inherit; background:#0a1224; color:var(--ink); border:1px solid var(--line);
+    border-radius:10px; padding:10px}
+  .meta{display:flex; gap:14px; flex-wrap:wrap; font-size:12px; color:var(--dim); margin-top:14px}
+  .dotlive{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--hot);margin-right:6px}
+  .dotlive.off{background:#5b2436}
+  .laugh{color:var(--warn)}
+</style>
+</head>
+<body>
+<div class="shell">
+  <header>
+    <h1>JERVIS<span>-LITE 4B</span></h1>
+    <div class="badge" id="who">S.T.A.R.L.A.B xAI · Elbàlor</div>
+  </header>
+
+  <div class="stage">
+    <div class="orb"><div class="dot"></div></div>
+    <div class="transcript" id="log"></div>
+
+    <div class="controls">
+      <button class="primary" id="mic">🎙 Talk to Jervis</button>
+      <button class="stop" id="stop">Stop</button>
+      <input id="type" type="text" placeholder="…or type, if the room is loud (Enter)" />
+      <select id="voice"></select>
+    </div>
+
+    <div class="meta">
+      <span><i class="dotlive" id="live"></i><span id="status">connecting</span></span>
+      <span id="backend">backend: —</span>
+      <span id="tts">voice: browser</span>
+      <span><i class="dotlive off" id="eyelive"></i><span id="eyes">eyes: closed</span></span>
+      <span>100 identity pairs · 4B parameters</span>
+    </div>
+    <video id="cam" playsinline muted style="display:none"></video>
+    <canvas id="frame" width="64" height="64" style="display:none"></canvas>
+  </div>
+</div>
+
+<script>
+const log = document.getElementById('log');
+const micBtn = document.getElementById('mic');
+const stopBtn = document.getElementById('stop');
+const typeIn = document.getElementById('type');
+const voiceSel = document.getElementById('voice');
+const statusEl = document.getElementById('status');
+const backendEl = document.getElementById('backend');
+const ttsEl = document.getElementById('tts');
+const liveEl = document.getElementById('live');
+
+let listening = false, speaking = false;
+let recog = null;
+let queueToken = 0;
+let preferred = null;
+
+fetch('/api/health').then(r => r.json()).then(h => {
+  backendEl.textContent = 'backend: ' + h.backend;
+  ttsEl.textContent = 'voice: ' + h.tts;
+  liveEl.classList.remove('off');
+  statusEl.textContent = 'ready';
+}).catch(() => {
+  liveEl.classList.add('off');
+  statusEl.textContent = 'server unreachable';
+});
+
+// ── voices ───────────────────────────────────────────────────────────
+const SUGGEST = ['Ada','Aria','Zira','Samantha','Google UK English Female','Google US English','Ezinne'];
+function loadVoices(){
+  const voices = speechSynthesis.getVoices().filter(v => v.lang.startsWith('en'));
+  voiceSel.innerHTML = '';
+  voices.sort((a,b) => {
+    const sa = SUGGEST.findIndex(s => a.name.includes(s));
+    const sb = SUGGEST.findIndex(s => b.name.includes(s));
+    return (sa === -1 ? 99 : sa) - (sb === -1 ? 99 : sb);
+  });
+  voices.forEach((v, i) => {
+    const o = document.createElement('option');
+    o.value = v.name; o.textContent = `${v.name} · ${v.lang}`;
+    voiceSel.appendChild(o);
+  });
+  if (!preferred) {
+    preferred = (voices.find(v => /Ada|Aria|Zira|Samantha|UK English Female/i.test(v.name)) || voices[0]);
+  }
+  voiceSel.value = preferred ? preferred.name : '';
+}
+speechSynthesis.onvoiceschanged = loadVoices;
+loadVoices();
+voiceSel.onchange = () => {
+  preferred = speechSynthesis.getVoices().find(v => v.name === voiceSel.value);
+};
+
+// ── render ───────────────────────────────────────────────────────────
+function turn(who, text, cls=''){
+  const wrap = document.createElement('div');
+  wrap.className = 'turn ' + who + ' ' + cls;
+  wrap.innerHTML = `<div class="who">${who === 'you' ? 'You' : 'Jervis'}</div>
+                    <div class="text">${escapeHtml(text)}</div>`;
+  log.appendChild(wrap);
+  log.scrollTop = log.scrollHeight;
+  return wrap;
+}
+function escapeHtml(s){
+  return s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+// ── speaking ─────────────────────────────────────────────────────────
+async function say(text){
+  const token = ++queueToken;
+  const r = await fetch('/api/say', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({text})
+  }).then(r => r.json()).catch(() => null);
+
+  const parts = r ? r.chunks : [text];
+  const v = (r && r.voice) || {rate:0.98, pitch:0.85, lang:'en-NG'};
+  document.body.classList.add('speaking');
+
+  for (const part of parts){
+    if (token !== queueToken) break;
+    await speakOne(part, v);
+  }
+  if (token === queueToken){
+    document.body.classList.remove('speaking');
+    speaking = false;
+    statusEl.textContent = 'ready';
+  }
+}
+function speakOne(text, v){
+  return new Promise(resolve => {
+    if (!text.trim()) return resolve();
+    const u = new SpeechSynthesisUtterance(text);
+    const chosen = preferred || speechSynthesis.getVoices().find(x => x.name === voiceSel.value);
+    if (chosen) { u.voice = chosen; u.lang = chosen.lang; }
+    else { u.lang = v.lang || 'en-NG'; }
+    u.rate  = (v.rate  || 1) ;
+    u.pitch = (v.pitch || 1) ;
+    u.volume = 1;
+    if (/ha ha|laugh/i.test(text)) u.pitch += 0.05;
+    u.onend = resolve;
+    u.onerror = resolve;
+    speechSynthesis.speak(u);
+  });
+}
+function stopTalking(){
+  queueToken++;
+  speechSynthesis.cancel();
+  document.body.classList.remove('speaking');
+  speaking = false;
+  statusEl.textContent = 'ready';
+}
+
+// ── listening ────────────────────────────────────────────────────────
+function makeRecogniser(){
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) return null;
+  const r = new SR();
+  r.lang = 'en-NG';
+  r.continuous = true;
+  r.interimResults = true;
+  let interimEl = null;
+
+  r.onresult = e => {
+    for (let i = e.resultIndex; i < e.results.length; i++){
+      const res = e.results[i];
+      const text = res[0].transcript.trim();
+      if (!res.isFinal){
+        if (!interimEl){ interimEl = turn('you', text, 'interim'); }
+        else interimEl.querySelector('.text').textContent = text;
+      } else {
+        if (interimEl){ interimEl.remove(); interimEl = null; }
+        if (!text) continue;
+        turn('you', text);
+        ask(text);
+      }
+    }
+  };
+  r.onerror = e => {
+    if (e.error === 'no-speech') return;
+    statusEl.textContent = 'mic: ' + e.error;
+    stopListening();
+  };
+  r.onend = () => { if (listening) { try { r.start(); } catch(_){} } };
+  return r;
+}
+
+function startListening(){
+  if (!recog) recog = makeRecogniser();
+  if (!recog){
+    statusEl.textContent = 'speech input unsupported — use Chrome or type';
+    return;
+  }
+  stopTalking();           // barge-in: never talk over the user
+  listening = true;
+  document.body.classList.add('listening');
+  statusEl.textContent = 'listening';
+  micBtn.textContent = '🎙 Listening…';
+  try { recog.start(); } catch(_){}
+}
+function stopListening(){
+  listening = false;
+  document.body.classList.remove('listening');
+  micBtn.textContent = '🎙 Talk to Jervis';
+  statusEl.textContent = 'ready';
+  if (recog) { try { recog.stop(); } catch(_){} }
+}
+micBtn.onclick = () => listening ? stopListening() : startListening();
+stopBtn.onclick = () => { stopListening(); stopTalking(); };
+
+// ── thinking ─────────────────────────────────────────────────────────
+async function ask(text){
+  if (speaking) stopTalking();
+  statusEl.textContent = 'thinking';
+  try {
+    const r = await fetch('/api/chat', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({text})
+    }).then(r => r.json());
+    const reply = r.reply || '(no answer)';
+    turn('jervis', reply);
+    speaking = true;
+    await say(reply);
+  } catch(e){
+    statusEl.textContent = 'error: ' + e.message;
+  }
+}
+
+typeIn.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && typeIn.value.trim()){
+    const t = typeIn.value.trim();
+    typeIn.value = '';
+    turn('you', t);
+    ask(t);
+  }
+});
+
+// ── eyes: continuous sight, not a screenshot per question ────────────
+const cam = document.getElementById('cam');
+const frameCanvas = document.getElementById('frame');
+const fctx = frameCanvas.getContext('2d');
+const eyesEl = document.getElementById('eyes');
+const eyeLive = document.getElementById('eyelive');
+let eyeTimer = null, eyeFrames = 0, eyeBusy = false, said = 0;
+
+async function openEyes(){
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({video:{width:320,height:240}});
+    cam.srcObject = stream;
+    await cam.play();
+    eyeLive.classList.remove('off');
+    eyesEl.textContent = 'eyes: live';
+    sendFrame();
+    eyeTimer = setInterval(sendFrame, 700);   // continuous, ~1.4 fps to the SNN
+  } catch (e){
+    eyesEl.textContent = 'eyes: ' + (e.name === 'NotAllowedError' ? 'permission denied' : 'unavailable');
+    eyeLive.classList.add('off');
+  }
+}
+async function sendFrame(){
+  if (eyeBusy || !cam.videoWidth) return;
+  eyeBusy = true;
+  try {
+    fctx.drawImage(cam, 0, 0, 64, 64);
+    const data = frameCanvas.toDataURL('image/jpeg', 0.6);
+    const r = await fetch('/api/see', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({image:data})
+    }).then(r => r.json());
+    if (r.ok){
+      eyeFrames++;
+      eyesEl.textContent = `eyes: ${eyeFrames} frames · motion ${Math.round((r.motion||0)*100)}%`;
+    }
+  } catch(_){}
+  finally { eyeBusy = false; }
+}
+window.addEventListener('beforeunload', () => { if (eyeTimer) clearInterval(eyeTimer); });
+openEyes();
+
+// Chrome needs one utterance before voices populate.
+speechSynthesis.getVoices();
+</script>
+</body>
+</html>
