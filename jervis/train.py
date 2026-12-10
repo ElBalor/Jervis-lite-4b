@@ -249,9 +249,15 @@ def _main_inner():
     ap.add_argument("--merge-mode", default="auto",
                     choices=["auto", "additive", "concat"],
                     help="NecroMerge contract: auto picks per graft variant")
-    ap.add_argument("--eternal-kv", type=int, default=4096,
+    ap.add_argument("--eternal-kv", type=int, default=65536,
                     help="max entries in each grafted layer's Eternal KV "
-                         "diary; 0 disables persistent memory")
+                         "diary; 0 disables persistent memory. Default "
+                         "matches EternalMemory's 65,536-entry volume (not "
+                         "a context window: archived entries stay on disk and "
+                         "are tag-recoverable; only the live read is bounded, "
+                         "and a 512-token training step commits ~512 entries, "
+                         "so a 4096 cap was exhausted in ~8 steps and then "
+                         "truncated the oldest history every forward)", 
     ap.add_argument("--snn", action="store_true", default=True,
                     help="train the Whisper SNN sensory encoder inside "
                          "this run (default on); use --no-snn to skip")

@@ -439,7 +439,12 @@ class HFBrain:
                 grafted = [m for m in self.model.modules()
                            if hasattr(m, "memory") and hasattr(m, "adapter")]
                 for i, f in enumerate(files):
-                    mem = EternalMemory.load(f, device=str(self.device))
+                    # load() defaults max_entries to the saved size, which
+                    # would put the diary AT its bound: the first commit
+                    # would truncate history to make room. Give a reloaded
+                    # diary headroom so appending never evicts on reload.
+                    mem = EternalMemory.load(f, device=str(self.device),
+                                             max_entries=65536)
                     self.diaries.append(mem)
                     if i < len(grafted):
                         grafted[i].memory = mem

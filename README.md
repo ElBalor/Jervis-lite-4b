@@ -99,6 +99,37 @@ Complex GQA shares `n_kv_heads` KV heads across query groups (the notebook
 runs use 4 KV heads). The `memory=` path is additive: with no diary attached
 the behaviour is bit-identical to before (`qsa-attention >= 0.3.5`).
 
+### Eternal KV vs. the standard KV cache — and the context window
+
+A standard decoder context window is one volatile, per-process cache: it
+holds the live prompt/generation, it is discarded on restart, and long
+conversations re-encode old turns every time because nothing else remembers
+them. Jervis keeps that cache for the current turn (the frozen HF backbone
+still generates through it), but the complex QSA path carries a second,
+persistent memory beside it:
+
+| | standard KV cache (backbone) | Eternal KV diary (complex path) |
+|---|---|---|
+| lifetime | one `generate()` call | survives restart — `merged/eternal_kv/layerNN.safetensors` |
+| addressing | position in the current prompt | tag: angle = `tag × base`, `R_{-φ} = R_φ^H` |
+| order | matters (re-prefill changes nothing semantically, but costs compute) | irrelevant — shuffle the store, same reads |
+| bound | the model's context window | `max_entries` per layer (default **65,536** in `train.py --eternal-kv`) — a volume size, not a context limit |
+| eviction | sliding-window/truncation drops the oldest tokens from the live prompt | only the live READ is bounded (`recent(n)`); archived entries stay on disk, tag-recoverable via `gather(tags)` |
+
+So “no context window” means: **continuity does not depend on re-feeding the
+whole conversation into the prompt.** Every forward on a grafted layer reads
+its diary (`memory.recent(...)`) and commits that step's raw KV
+(`pending` → `memory.append(...)`), in training and in `HFBrain` inference
+alike; on load, `HFBrain` re-attaches the diaries from the same `merged/`
+folder and prints `[memory] eternal KV loaded: N entries`.
+
+Honest scope, so nobody over-claims it: today the diary **augments** the
+complex grafted layers — it does not yet replace the backbone's own KV cache,
+and the server's chat history is still single-session (the client posts
+`history` per request). The persistent, restart-safe memory is real and
+verified by the in-trainer chat proof; full replacement of the backbone
+cache is the named next step, not a claim made here.
+
 ---
 
 ## The 100 pairs
