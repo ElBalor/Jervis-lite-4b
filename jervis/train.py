@@ -257,7 +257,7 @@ def _main_inner():
                          "are tag-recoverable; only the live read is bounded, "
                          "and a 512-token training step commits ~512 entries, "
                          "so a 4096 cap was exhausted in ~8 steps and then "
-                         "truncated the oldest history every forward)", 
+                         "truncated the oldest history every forward)")
     ap.add_argument("--snn", action="store_true", default=True,
                     help="train the Whisper SNN sensory encoder inside "
                          "this run (default on); use --no-snn to skip")
