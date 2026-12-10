@@ -193,24 +193,41 @@ def _eval_loss(model, rows, tok, device, limit=16):
     return total / max(seen, 1)
 
 
+def _variant_name(args):
+    """"0.5b" or "4b" for THIS build -- derived from the model id / data
+    filename, never hardcoded. A 0.5B build must never introduce itself
+    as 4B (the original bug), and the 4B build must keep its flagship
+    identity. An explicit --variant-name always wins."""
+    if getattr(args, "variant_name", None):
+        return str(args.variant_name).lower()
+    text = (str(args.model) + " " + str(args.data)).lower()
+    if "0.5b" in text or "0.5" in text:
+        return "0.5b"
+    return "4b"
+
+
 def model_card(args, stats, sample):
-    return f"""# Jervis-lite 4B — identity build
+    variant = _variant_name(args)
+    disp = "JERVIS-LITE 0.5B" if variant == "0.5b" else "JERVIS-LITE 4B"
+    return f"""# {disp} — identity build
 
 - Base: `{args.model}`
+- Variant: {variant} (serving identity derives from jervis_identity.json)
 - Graft: NecroGraft ({args.variant}), expansion {args.expansion_dim},
   top {args.num_upper_layers} layers, zero-initialised
 - Complex QSA adapters: {args.complex_graft} (complex GQA + Elbàlor neuron)
 - Trainable: {stats['trainable']:,} / {stats['total']:,} ({stats['fraction']*100:.3f}%)
-- Data: 100 identity pairs (`data/jervis_sft.jsonl`)
-- Merge: linear grafts folded with NecroMerge
+- Data: `{args.data}`
+- Merge: linear grafts folded with NecroMerge (best epoch)
 
 Sample after merge:
 
 > {sample}
 
-Serve:
+Serve (offline, from this folder alone):
 
 ```bash
+python -m jervis.chat --model <this folder>
 python -m jervis.server --backend hf --model <this folder>
 ```
 """
@@ -265,6 +282,17 @@ def _main_inner():
     ap.add_argument("--snn-steps-per-epoch", type=int, default=2,
                     help="self-supervised SNN steps interleaved per epoch")
     ap.add_argument("--smoke-prompt", default="Who are you?")
+    ap.add_argument("--variant-name", default=None,
+                    help="serving identity of THIS build: 4b or 0.5b. "
+                         "Default: derived from --model/--data (0.5b builds "
+                         "must never introduce themselves as 4B). Written to "
+                         "merged/jervis_identity.json; HFBrain reads it.")
+    ap.add_argument("--quantize", action="store_true", default=False,
+                    help="after merging, also write merged-quant/ beside "
+                         "merged/: the same one model with 4-bit NF4 "
+                         "plain weights (bitsandbytes) so anyone can "
+                         "deploy inference on limited hardware. The "
+                         "full-precision merged/ stays the source of truth.")
     ap.add_argument("--max-len", type=int, default=512)
     ap.add_argument("--max-steps", type=int, default=0,
                     help="cap optimizer steps (CPU smoke test)")
@@ -705,11 +733,47 @@ def _main_inner():
 
         (merged_dir / "model_card.md").write_text(
             model_card(args, stats, sample.strip()), encoding="utf-8")
+        # Serving identity travels INSIDE the folder: name, variant, size.
+        # HFBrain reads this and picks the matching system prompt, so the
+        # folder is self-describing on any machine with no other config.
+        _variant = _variant_name(args)
+        (merged_dir / "jervis_identity.json").write_text(json.dumps({
+            "name": f"Jervis-lite {_variant.upper()}",
+            "variant": _variant,
+            "parameters": "half a billion" if _variant == "0.5b" else "4 billion",
+            "base_model": args.model,
+            "merged_from_epoch": metrics.get("merged_from_epoch"),
+            "creator": "Elb\u00e0lor",
+            "company": "S.T.A.R.L.A.B xAI",
+        }, indent=2, ensure_ascii=False), encoding="utf-8")
+        log(f"[identity] {_variant.upper()} build -> "
+            f"{merged_dir / 'jervis_identity.json'}")
         metrics["merged_dir"] = str(merged_dir)
         metrics["eternal_kv_sizes"] = _diary_sizes(diaries)
         metrics["snn"] = (sensory.stats() if sensory is not None else None)
         (out / "metrics.json").write_text(json.dumps(metrics, indent=2),
                                             encoding="utf-8")
+        # Post-merge quantization: the deployable copy. Same one model,
+        # plain 4-bit NF4 weights, so anyone can run inference on modest
+        # hardware. merged/ stays full precision as the source of truth;
+        # merged-quant/ is a derived copy (weights only -- the complex
+        # branch, born head, diary and sensory encoder travel unchanged
+        # beside it, exactly as in merged/).
+        metrics["quantized_dir"] = None
+        if args.quantize:
+            try:
+                from .quantize import quantize_folder
+                qdir = out / "merged-quant"
+                qinfo = quantize_folder(str(merged_dir), str(qdir), bits=4)
+                metrics["quantized_dir"] = str(qdir)
+                metrics["quantize"] = qinfo
+                log(f"[quantize] 4-bit deployable copy -> {qdir} ({qinfo})")
+            except Exception as exc:  # noqa: BLE001 - never fake it, never fatal
+                log(f"[quantize] WARNING 4-bit copy failed ({type(exc).__name__}: {exc}); "
+                    "full-precision merged/ is intact. Needs a CUDA GPU + "
+                    "bitsandbytes; run scripts/package_model.py --quantize later.")
+                for ln in traceback.format_exc().splitlines():
+                    log("    " + ln)
         log(f"\n[download] {merged_dir}")
         log("  this folder IS the model: load it once, talk to it.")
 

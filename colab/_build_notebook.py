@@ -96,7 +96,7 @@ for child in sorted(DRIVE_ROOT.iterdir())[:20]:
     md(P("""
 ## 2. Install the stack
 
-`necrograft>=0.2.3` / `qsa-attention>=0.3.5` / `elbalor-neuron>=0.2.6` /
+`necrograft>=0.2.4` / `qsa-attention>=0.3.5` / `elbalor-neuron>=0.2.6` /
 `mirror-dimension>=0.3.3`: the graft is born on the base layer's device,
 NecroMerge probes on the graft's own device/dtype (so a bf16 GPU merge no
 longer dies on a CPU probe), the complex path keeps its imaginary part
@@ -109,7 +109,7 @@ You do not need to remember those numbers — they are simply the latest.
 
     code("""
 !pip install -q "transformers>=4.44,<5" "accelerate>=0.33" "peft>=0.11" safetensors bitsandbytes matplotlib
-!pip install -q "qsa-attention>=0.3.5" "elbalor-neuron>=0.2.6" "mirror-dimension>=0.3.3" "necrograft>=0.2.3"
+!pip install -q "qsa-attention>=0.3.5" "elbalor-neuron>=0.2.6" "mirror-dimension>=0.3.3" "necrograft>=0.2.4"
 !python -c "import qsa, elbalor, mirror_dimension, necrograft as n; print('qsa', qsa.__version__); print('elbalor', elbalor.__version__); print('mirror_dimension', mirror_dimension.__version__); print('necrograft', n.__version__)"
 """)
 
@@ -353,13 +353,27 @@ KV diary stored in the folder.
 # !python -u -m jervis.chat --model $RUN/merged
 """))
 
+    md("""
+## 13. Make the deployable bundle (quantized, offline)
+
+The shipped artifact is a plain folder anyone can take: `merged/` at full
+precision, and `merged-quant/` with 4-bit NF4 weights so inference fits
+modest hardware. No hub, no account, no Colab needed to *use* it --
+`scripts/package_model.py` zips both into `dist/` for handing to people.
+""")
+
     code(P("""
-# Optional: push the merged model to the Hub instead of/in addition to Drive
-# from huggingface_hub import HfApi, login
-# login()
-# HfApi().upload_folder(folder_path=str(pathlib.Path(RUN) / "merged"),
-#                     path_in_repo="merged",
-#                     repo_id="YOUR_USER/@HUB_REPO@", repo_type="model")
+# Clean + quantize + zip the ONE merged model for deployment.
+# (Idempotent: an already-clean folder is reported, not re-broken.)
+!python -u scripts/clean_merged.py --src $RUN/merged
+!python -u scripts/package_model.py --src $RUN/merged --name @EXPORT_NAME@ --quantize
+!ls -lh dist/
+print()
+print("Hand dist/@EXPORT_NAME@.zip (full precision) or")
+print("dist/@EXPORT_NAME@-4bit.zip (deployable anywhere) to anyone:")
+print("  unzip <name>.zip && cd merged-quant")
+print("  pip install necrograft>=0.2.4 qsa-attention>=0.3.5 elbalor-neuron>=0.2.6 mirror-dimension>=0.3.3")
+print("  python -m jervis.chat --model .   # from the Jervis-lite-4b repo checkout")
 """))
 
     nb = {
@@ -426,7 +440,7 @@ CONVERSATIONAL = {
     "LOG": "/content/train_0.5b.log",
     "TRAIN_MD": "Expect roughly 1-2 s per optimizer step on a T4 for 0.5B.",
     "TRAIN_ARGS": """\
-    --model Qwen/Qwen2.5-0.5B-Instruct --data /content/data/jervis_sft_0.5b.jsonl --epochs 12 --lr 5e-4 --batch 4 --grad-accum 4 --expansion-dim 128 --variant learned --complex-graft 4 --born-head --max-len 512 --val-frac 0.15 """,
+        --model Qwen/Qwen2.5-0.5B-Instruct --data /content/data/jervis_sft_0.5b.jsonl --epochs 12 --lr 5e-4 --batch 4 --grad-accum 4 --expansion-dim 128 --variant learned --complex-graft 4 --born-head --max-len 512 --val-frac 0.15 --quantize """,
     "EXPORT_NAME": "jervis-0.5b",
     "MERGE_SIZE": "~1 GB",
     "HUB_REPO": "jervis-lite-0.5b",
@@ -480,7 +494,7 @@ AGENTIC = {
         "optimizer step on a T4 — a few tens of minutes total, not hours."
     ),
     "TRAIN_ARGS": """\
-    --model Qwen/Qwen3-4B-Instruct-2507  --data /content/data/jervis_sft.jsonl  --extra-data /content/data/routing_sft.jsonl  --epochs 4 --lr 2e-4 --batch 1 --grad-accum 16  --expansion-dim 128 --variant learned  --complex-graft 4 --born-head --max-len 1024  --val-frac 0.15 """,
+    --model Qwen/Qwen3-4B-Instruct-2507  --data /content/data/jervis_sft.jsonl  --extra-data /content/data/routing_sft.jsonl  --epochs 4 --lr 2e-4 --batch 1 --grad-accum 16  --expansion-dim 128 --variant learned  --complex-graft 4 --born-head --max-len 1024  --val-frac 0.15 --quantize """,
     "EXPORT_NAME": "jervis-4b",
     "MERGE_SIZE": "~8 GB",
     "HUB_REPO": "jervis-lite-4b",

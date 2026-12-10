@@ -39,23 +39,21 @@ def _zip_dir(src, dest):
 
 
 def quantise(src, dest, bits=4):
-    """NF4/INT8 quantised copy. Returns (ok, message)."""
-    import torch
-    if not torch.cuda.is_available():
-        return False, "no CUDA device: bitsandbytes NF4 needs one"
+    """NF4/INT8 quantised copy. Returns (ok, message).
+
+    Delegates to jervis.quantize.quantize_folder (the same code train.py
+    --quantize uses) so the offline bundle and the training-time copy can
+    never drift apart: plain weights shrink, every sidecar (complex
+    graft, born head, Eternal KV diary, sensory SNN, identity) travels
+    unchanged.
+    """
     try:
-        from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
-        cfg = BitsAndBytesConfig(load_in_4bit=(bits == 4), load_in_8bit=(bits == 8),
-                                 bnb_4bit_quant_type="nf4",
-                                 bnb_4bit_compute_dtype=torch.float16)
-        model = AutoModelForCausalLM.from_pretrained(
-            src, quantization_config=cfg, device_map={"": 0}, torch_dtype=torch.float16)
-        model.save_pretrained(dest, safe_serialization=True)
-        AutoTokenizer.from_pretrained(src).save_pretrained(dest)
-        graft = pathlib.Path(src) / "complex_graft.pt"
-        if graft.exists():
-            shutil.copy(graft, pathlib.Path(dest) / "complex_graft.pt")
-        return True, f"{bits}-bit written to {dest}"
+        from jervis.quantize import quantize_folder
+    except Exception as exc:  # noqa: BLE001
+        return False, f"jervis.quantize unavailable: {exc}"
+    try:
+        info = quantize_folder(str(src), str(dest), bits=bits)
+        return True, f"{bits}-bit written to {dest} ({info['dst_mb']:.0f} MB)"
     except Exception as exc:  # noqa: BLE001 - report, never fake it
         return False, f"{type(exc).__name__}: {exc}"
 

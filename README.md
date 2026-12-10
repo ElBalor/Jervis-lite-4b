@@ -38,6 +38,39 @@ curl -s localhost:7860/api/chat -H 'Content-Type: application/json' \
 
 ---
 
+## Deploy it anywhere (offline bundle)
+
+The deliverable is a plain folder + zip — no Hub account, no Colab, no
+cloud needed to *use* it. After training (`--quantize` makes both copies in
+the trainer; without it, `scripts/package_model.py --quantize` does):
+
+```bash
+python scripts/package_model.py --src runs/jervis-4b/merged --name jervis-lite-4b --quantize
+# -> dist/jervis-lite-4b.zip        (full-precision merged model)
+# -> dist/jervis-lite-4b-4bit.zip   (4-bit NF4 deployable copy)
+```
+
+Anyone receiving the zip:
+
+```bash
+unzip jervis-lite-4b-4bit.zip && cd merged-quant
+pip install necrograft>=0.2.4 qsa-attention>=0.3.5 elbalor-neuron>=0.2.6 mirror-dimension>=0.3.3
+python -m jervis.chat --model .    # from a Jervis-lite-4b repo checkout
+```
+
+The folder is self-describing: `jervis_identity.json` inside it fixes which
+build it is (0.5B/4B) and the serving prompt matches — a 0.5B build never
+introduces itself as 4B. Quantization shrinks only the plain folded weights;
+the complex QSA branch, Born head, Eternal KV diary and sensory SNN travel
+unchanged beside them, because they are compute/memory, not storage.
+
+Finished checkpoints saved before necrograft 0.2.4 carry orphan
+`.proj`/`.g_scaled` audit tensors in their shards (harmless warnings on
+load). `python scripts/clean_merged.py --src <merged/>` strips them in place
+and writes the identity file — no retrain needed.
+
+---
+
 ## What is actually running
 
 Two backends behind one persona:

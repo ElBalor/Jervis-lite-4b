@@ -21,7 +21,7 @@ import random
 import re
 
 from .persona import SYSTEM_PROMPT, IDENTITY, sanitize, identity_answer, \
-    architecture_answer
+    architecture_answer, system_prompt_for
 
 # The one place the backbone id lives. Colab training and local inference both
 # read it, so there is no chance of training one checkpoint and serving another.
@@ -413,6 +413,32 @@ class HFBrain:
             for i, layer in enumerate(layers):
                 layer.adapter.load_state_dict(meta["state"][f"layer{i}"])
 
+        # Which Jervis is this folder? jervis_identity.json (written by the
+        # trainer at merge time) is the source of truth; for checkpoints
+        # saved before that field existed, fall back to the config's own
+        # size (total params), so a 0.5B build never serves with the 4B
+        # system prompt just because the template defaults to it.
+        self.variant = "4b"
+        self.identity_meta = {}
+        _idir = pathlib.Path(model_path)
+        _ifile = _idir / "jervis_identity.json"
+        if _ifile.exists():
+            try:
+                self.identity_meta = json.loads(_ifile.read_text(encoding="utf-8"))
+                self.variant = str(self.identity_meta.get("variant", "4b")).lower()
+            except Exception as exc:  # noqa: BLE001 - identity must not kill load
+                print(f"[identity] WARNING jervis_identity.json unreadable ({exc}); "
+                      "falling back to size-based detection", flush=True)
+        elif _idir.is_dir():
+            try:
+                _n = sum(p.numel() for p in self.model.parameters())
+                self.variant = "0.5b" if _n < 1_500_000_000 else "4b"
+            except Exception:
+                self.variant = "4b"
+        self.system_prompt = system_prompt_for(self.variant)
+        print(f"[identity] {self.variant.upper()} build "
+              f"({self.identity_meta.get('name', 'Jervis-lite ' + self.variant.upper())})", flush=True)
+
         self.device = device or next(self.model.parameters()).device
         # bf16 checkpoints are the shipping format; CPU inference wants fp32.
         # Cast floating tensors only: the Elbàlor adapters are complex64 and a
@@ -490,7 +516,7 @@ class HFBrain:
         return sizes
 
     def answer(self, query, history=None):
-        messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+        messages = [{"role": "system", "content": getattr(self, "system_prompt", SYSTEM_PROMPT)}]
         for turn in (history or [])[-8:]:
             messages.append({"role": turn["role"], "content": turn["content"]})
         messages.append({"role": "user", "content": query})
