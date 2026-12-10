@@ -354,26 +354,28 @@ KV diary stored in the folder.
 """))
 
     md("""
-## 13. Make the deployable bundle (quantized, offline)
+## 13. Make the deployable folder (quantized, offline, NO ZIP)
 
-The shipped artifact is a plain folder anyone can take: `merged/` at full
-precision, and `merged-quant/` with 4-bit NF4 weights so inference fits
-modest hardware. No hub, no account, no Colab needed to *use* it --
-`scripts/package_model.py` zips both into `dist/` for handing to people.
+The shipped artifact is a plain folder anyone can take and run: `model/`
+(the ONE merged model) + bundled loader code + `run.py` +
+`requirements.txt`. No zip, no Hub, no Colab needed to *use* it -- the
+recipient just runs `pip install -r requirements.txt && python run.py`.
+The trainer already built `bundle/` at the end of training; this cell
+rebuilds it (and the 4-bit one) from the existing `merged/` so an old
+checkpoint becomes deployable without retraining.
 """)
 
     code(P("""
-# Clean + quantize + zip the ONE merged model for deployment.
+# Clean + quantize + build the self-contained deploy FOLDER (never zipped).
 # (Idempotent: an already-clean folder is reported, not re-broken.)
 !python -u scripts/clean_merged.py --src $RUN/merged
-!python -u scripts/package_model.py --src $RUN/merged --name @EXPORT_NAME@ --quantize
-!ls -lh dist/
+!python -u scripts/make_bundle.py --src $RUN/merged --quantize --out $RUN/dist
+!ls -lh $RUN/dist/
 print()
-print("Hand dist/@EXPORT_NAME@.zip (full precision) or")
-print("dist/@EXPORT_NAME@-4bit.zip (deployable anywhere) to anyone:")
-print("  unzip <name>.zip && cd merged-quant")
-print("  pip install necrograft>=0.2.4 qsa-attention>=0.3.5 elbalor-neuron>=0.2.6 mirror-dimension>=0.3.3")
-print("  python -m jervis.chat --model .   # from the Jervis-lite-4b repo checkout")
+print("Share the FOLDER dist/@EXPORT_NAME@/ (full precision) or")
+print("dist/@EXPORT_NAME@-4bit/ (deployable anywhere) -- NO ZIP:")
+print("  cd <folder> && pip install -r requirements.txt && python run.py")
+print("  (fully offline: no Hub, no Colab, no base-model download)")
 """))
 
     nb = {

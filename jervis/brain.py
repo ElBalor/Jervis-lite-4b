@@ -377,9 +377,15 @@ class HFBrain:
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
         self.torch = torch
-        self.tok = AutoTokenizer.from_pretrained(model_path)
+        # The shipped model is a folder, not a hub id. Once a local model
+        # folder exists, NEVER touch the network: load strictly from disk
+        # (deploy bundles also set HF_HUB_OFFLINE=1 in run.py).
+        self.model_path = model_path
+        _local = pathlib.Path(str(model_path)).is_dir()
+        _lfo = True if _local else local_files_only
+        self.tok = AutoTokenizer.from_pretrained(model_path, local_files_only=_lfo)
         self.model = AutoModelForCausalLM.from_pretrained(
-            model_path, torch_dtype="auto", device_map="auto")
+            model_path, torch_dtype="auto", device_map="auto", local_files_only=_lfo)
         if adapter:
             from peft import PeftModel
             self.model = PeftModel.from_pretrained(self.model, adapter)

@@ -287,6 +287,12 @@ def _main_inner():
                          "Default: derived from --model/--data (0.5b builds "
                          "must never introduce themselves as 4B). Written to "
                          "merged/jervis_identity.json; HFBrain reads it.")
+    ap.add_argument("--bundle", action="store_true", default=True,
+                    help="after the chat proof, build the self-contained "
+                         "deploy folder (out/bundle/: model/ + loader code + "
+                         "run.py + requirements.txt). Folder-only, no zip, "
+                         "no hub. Use --no-bundle to skip.")
+    ap.add_argument("--no-bundle", dest="bundle", action="store_false")
     ap.add_argument("--quantize", action="store_true", default=False,
                     help="after merging, also write merged-quant/ beside "
                          "merged/: the same one model with 4-bit NF4 "
@@ -771,7 +777,7 @@ def _main_inner():
             except Exception as exc:  # noqa: BLE001 - never fake it, never fatal
                 log(f"[quantize] WARNING 4-bit copy failed ({type(exc).__name__}: {exc}); "
                     "full-precision merged/ is intact. Needs a CUDA GPU + "
-                    "bitsandbytes; run scripts/package_model.py --quantize later.")
+                    "bitsandbytes; run scripts/make_bundle.py --quantize later.")
                 for ln in traceback.format_exc().splitlines():
                     log("    " + ln)
         log(f"\n[download] {merged_dir}")
@@ -813,8 +819,59 @@ def _main_inner():
         (out / "metrics.json").write_text(json.dumps(metrics, indent=2),
                                             encoding="utf-8")
 
+        # Final step of the pipeline: persist the chat-proof's diary writes
+        # back into merged/ (HFBrain committed them in RAM during the proof;
+        # without this the shipped model would revert to the pre-proof diary).
+        saved = []
+        try:
+            saved = brain.save_eternal(str(merged_dir))  # noqa: F821
+            if saved:
+                log(f"[eternal-kv] diary flushed into merged/: "
+                    f"{len(saved)} files (chat-proof writes saved)")
+        except Exception as exc:  # noqa: BLE001
+            log(f"[eternal-kv] WARNING final diary flush failed "
+                f"({type(exc).__name__}: {exc})")
+        metrics["eternal_kv_flushed_files"] = len(saved)
+
+        # Deploy bundle: the self-contained folder anyone can take and run
+        # offline (model/ + loader code + run.py + requirements.txt).
+        # Folder-only by rule -- NEVER zipped, NEVER hub-hosted.
+        metrics["bundle_dir"] = None
+        if args.bundle:
+            try:
+                from .bundle import build_bundle
+                _tag = "0.5b" if _variant == "0.5b" else "4b"  # noqa: F821
+                bdir = out / "bundle"
+                binfo = build_bundle(str(merged_dir), str(bdir), variant=_tag,
+                                     log=lambda m: log(m))
+                metrics["bundle_dir"] = str(bdir)
+                metrics["bundle"] = binfo
+                log(f"[bundle] deploy folder -> {bdir} ({binfo['mb']} MB)")
+                log("[bundle] share THE FOLDER (no zip): recipient runs "
+                    "pip install -r requirements.txt && python run.py "
+                    "-- fully offline, no base-model download.")
+                if metrics.get("quantized_dir"):
+                    qdir = pathlib.Path(metrics["quantized_dir"])
+                    qbase = out / "bundle-4bit"
+                    qinfo_b = build_bundle(str(qdir), str(qbase), variant=_tag,
+                                           log=lambda m: log(m))
+                    metrics["bundle_quant_dir"] = str(qbase)
+                    metrics["bundle_quant"] = qinfo_b
+                    log(f"[bundle] 4-bit deploy folder -> {qbase}")
+            except Exception as exc:  # noqa: BLE001 - never fake it, never fatal
+                log(f"[bundle] WARNING bundle build failed "
+                    f"({type(exc).__name__}: {exc}); merged/ is intact -- "
+                    "rebuild later: python scripts/make_bundle.py --src "
+                    f"{merged_dir}")
+                for ln in traceback.format_exc().splitlines():
+                    log("    " + ln)
+        (out / "metrics.json").write_text(json.dumps(metrics, indent=2),
+                                            encoding="utf-8")
+
         log("\nTalk to it immediately:")
     if args.merge:
+        if args.bundle:
+            log(f"  python {out / 'bundle' / 'run.py'}   # self-contained deploy folder (offline)")
         log(f"  python -m jervis.chat --model {merged_dir}")
         log("Serve it:")
         log(f"  python -m jervis.server --backend hf --model {merged_dir}")

@@ -38,36 +38,46 @@ curl -s localhost:7860/api/chat -H 'Content-Type: application/json' \
 
 ---
 
-## Deploy it anywhere (offline bundle)
+## Deploy it anywhere (offline folder — NO ZIP, NO HUB)
 
-The deliverable is a plain folder + zip — no Hub account, no Colab, no
-cloud needed to *use* it. After training (`--quantize` makes both copies in
-the trainer; without it, `scripts/package_model.py --quantize` does):
-
-```bash
-python scripts/package_model.py --src runs/jervis-4b/merged --name jervis-lite-4b --quantize
-# -> dist/jervis-lite-4b.zip        (full-precision merged model)
-# -> dist/jervis-lite-4b-4bit.zip   (4-bit NF4 deployable copy)
-```
-
-Anyone receiving the zip:
+The deliverable is a plain **folder** anyone can take and run — no Hub
+account, no Colab, no zip needed to *use* it. The trainer builds it
+automatically at the end of every run (`out/bundle/`, plus
+`out/bundle-4bit/` when `--quantize` is on); from an existing checkpoint:
 
 ```bash
-unzip jervis-lite-4b-4bit.zip && cd merged-quant
-pip install necrograft>=0.2.4 qsa-attention>=0.3.5 elbalor-neuron>=0.2.6 mirror-dimension>=0.3.3
-python -m jervis.chat --model .    # from a Jervis-lite-4b repo checkout
+python scripts/make_bundle.py --src runs/jervis-4b/merged --quantize
+# -> dist/jervis-lite-4b/        (the ONE merged model, full precision)
+# -> dist/jervis-lite-4b-4bit/   (4-bit NF4 deployable copy)
 ```
 
-The folder is self-describing: `jervis_identity.json` inside it fixes which
-build it is (0.5B/4B) and the serving prompt matches — a 0.5B build never
-introduces itself as 4B. Quantization shrinks only the plain folded weights;
-the complex QSA branch, Born head, Eternal KV diary and sensory SNN travel
-unchanged beside them, because they are compute/memory, not storage.
+Anyone receiving the folder (they do NOT need this repo):
+
+```bash
+cd jervis-lite-4b-4bit
+pip install -r requirements.txt   # one time: the four libs from PyPI
+python run.py                      # talk to it -- fully offline from here
+```
+
+`run.py` sets `HF_HUB_OFFLINE=1`, loads strictly from the bundled `model/`
+folder and never downloads a base model — we will **never need to load
+any causal base**, the merged weights are already in the folder. Eternal
+KV memory is committed every forward and flushed back into
+`model/eternal_kv/` on exit/turn, so chat memory survives restart.
+
+The folder is self-describing: `jervis_identity.json` inside `model/`
+fixes which build it is (0.5B/4B) and the serving prompt matches — two
+lanes, never mixed: **0.5B is purely conversational; 4B is conversational
+AND agentic** (serve it with `--agentic` for the tool/think/reply loop).
+Quantization shrinks only the plain folded weights; the complex QSA
+branch, Born head, Eternal KV diary and sensory SNN travel unchanged
+beside them, because they are compute/memory, not storage.
 
 Finished checkpoints saved before necrograft 0.2.4 carry orphan
 `.proj`/`.g_scaled` audit tensors in their shards (harmless warnings on
 load). `python scripts/clean_merged.py --src <merged/>` strips them in place
-and writes the identity file — no retrain needed.
+and writes the identity file — no retrain needed; `make_bundle.py` runs it
+automatically before packaging.
 
 ---
 

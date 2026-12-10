@@ -132,6 +132,29 @@ python -m jervis.chat --model runs/jervis-4b/merged
 python -m jervis.server --backend hf --model runs/jervis-4b/merged
 ```
 
+## Deploy (folder only -- NO ZIP, NO HUB)
+
+The trainer auto-builds `out/bundle/` (self-contained: `model/` + bundled
+loader code + `run.py` + `requirements.txt`) and, with `--quantize`,
+`out/bundle-4bit/`. From an existing checkpoint:
+
+```bash
+python scripts/make_bundle.py --src runs/jervis-4b/merged --quantize
+# -> dist/jervis-lite-4b/  (+ jervis-lite-4b-4bit/)
+```
+
+Hand the **folder** to anyone. They run, fully offline:
+
+```bash
+cd <folder> && pip install -r requirements.txt && python run.py
+```
+
+`run.py` sets `HF_HUB_OFFLINE=1` and loads strictly from the bundled
+folder -- the merged weights are already there, so **no causal base is
+ever downloaded at run time**. Only the four libraries come from PyPI,
+once. 0.5B stays purely conversational; only 4B is agentic
+(`--agentic` on the server).
+
 ## Known issues
 
 `python -m jervis.train` currently reports `[device] cpu · float32` even though

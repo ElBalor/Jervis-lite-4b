@@ -1,17 +1,19 @@
-"""Package a merged Jervis build for download.
+"""Package a merged Jervis build for people. NO ZIP -- a folder only.
 
     python scripts/package_model.py --src runs/jervis-0.5b/merged --quantize
 
-Produces, in ``dist/``:
+Produces, in ``dist/`` (plain folders, no zip anywhere):
 
-    <name>.zip          the plain merged model (safetensors + tokenizer + adapters)
-    <name>-4bit/        NF4 quantised copy, if bitsandbytes can quantise here
-    <name>-4bit.zip
-    README.md           what it is, how to run it, what it costs
+    <name>/              the self-contained deploy folder: model/ (the ONE
+                          merged model) + jervis/ loader code + run.py +
+                          requirements.txt + README.md
+    <name>-4bit/         same, with the 4-bit NF4 model (with --quantize)
 
-Quantisation needs a CUDA device for bitsandbytes NF4. If there is none, the
-script says so and still ships the full-precision build — it does not pretend
-the quantised one exists.
+Anyone who gets the folder: ``pip install -r requirements.txt`` once, then
+``python run.py`` -- fully offline, no Hub, no Colab, no base-model fetch.
+
+(This used to zip ``dist/``; the user rule is folder-only, so the zip code
+is gone and this script now delegates to ``jervis.bundle``.)
 """
 
 from __future__ import annotations
@@ -20,7 +22,9 @@ import argparse
 import json
 import pathlib
 import shutil
-import zipfile
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 
 def _size(path):
@@ -30,19 +34,11 @@ def _size(path):
     return sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
 
 
-def _zip_dir(src, dest):
-    src = pathlib.Path(src)
-    with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
-        for f in src.rglob("*"):
-            if f.is_file():
-                z.write(f, f.relative_to(src.parent))
-
-
 def quantise(src, dest, bits=4):
     """NF4/INT8 quantised copy. Returns (ok, message).
 
     Delegates to jervis.quantize.quantize_folder (the same code train.py
-    --quantize uses) so the offline bundle and the training-time copy can
+    --quantize uses) so the offline folder and the training-time copy can
     never drift apart: plain weights shrink, every sidecar (complex
     graft, born head, Eternal KV diary, sensory SNN, identity) travels
     unchanged.
@@ -59,10 +55,11 @@ def quantise(src, dest, bits=4):
 
 
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--src", default="runs/jervis-0.5b/merged")
     ap.add_argument("--out", default="dist")
-    ap.add_argument("--name", default="jervis-lite-0.5b")
+    ap.add_argument("--name", default=None,
+                    help="bundle folder name (default jervis-lite-<variant>)")
     ap.add_argument("--quantize", action="store_true")
     ap.add_argument("--bits", type=int, default=4, choices=[4, 8])
     args = ap.parse_args()
@@ -71,28 +68,46 @@ def main():
     if not (src / "config.json").exists():
         raise SystemExit(f"{src} is not a model folder")
 
+    from scripts.clean_merged import clean as clean_merged
+    clean_merged(str(src))
+
+    ident = {}
+    idf = src / "jervis_identity.json"
+    if idf.exists():
+        try:
+            ident = json.loads(idf.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            ident = {}
+    variant = str(ident.get("variant", "4b")).lower()
+    tag = "0.5b" if variant in ("0.5b", "0.5") else "4b"
+    name = args.name or f"jervis-lite-{tag}"
+
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
 
-    plain_zip = out / f"{args.name}.zip"
-    _zip_dir(src, plain_zip)
-    print(f"[zip] {plain_zip}  {_size(plain_zip)/1e6:.0f} MB")
+    from jervis.bundle import build_bundle
+    report = {"name": name, "variant": tag, "source": str(src)}
 
-    report = {"name": args.name, "source": str(src),
-              "plain_mb": round(_size(plain_zip) / 1e6, 1)}
+    full = build_bundle(str(src), str(out / name), variant=tag)
+    report["full"] = full
+    print(json.dumps(full, indent=2))
 
     if args.quantize:
-        qdir = out / f"{args.name}-{args.bits}bit"
-        ok, msg = quantise(src, qdir, args.bits)
-        print(f"[quantise] {'ok' if ok else 'skipped'} — {msg}")
+        qmodel = out / f"{name}-{args.bits}bit-model"
+        ok, msg = quantise(str(src), str(qmodel), args.bits)
+        print(f"[quantise] {'ok' if ok else 'skipped'} -- {msg}")
         report["quantised"] = ok
         report["quantised_note"] = msg
         if ok:
-            qzip = out / f"{qdir.name}.zip"
-            _zip_dir(qdir, qzip)
-            report["quantised_mb"] = round(_size(qzip) / 1e6, 1)
-            print(f"[zip] {qzip}  {_size(qzip)/1e6:.0f} MB")
+            qb = build_bundle(str(qmodel), str(out / f"{name}-{args.bits}bit"),
+                              variant=tag)
+            shutil.rmtree(qmodel)
+            report["quantised_bundle"] = qb
+            print(json.dumps(qb, indent=2))
 
+    report["note"] = ("folder-only distribution (no zip): share the "
+                      "folder; recipient runs pip install -r "
+                      "requirements.txt && python run.py (offline)")
     (out / "package.json").write_text(json.dumps(report, indent=2),
                                       encoding="utf-8")
     print(json.dumps(report, indent=2))
