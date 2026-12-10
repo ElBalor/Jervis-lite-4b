@@ -124,6 +124,13 @@ class Handler(BaseHTTPRequestHandler):
                 _STATE["history"].append({"role": "assistant",
                                           "content": reply})
                 del _STATE["history"][:-24]
+            # Eternal KV: the generate() above already committed this
+            # turn's KV into the diaries (layer wrappers, RAM). Flush them
+            # to the model folder now, so the memory survives the server
+            # process too -- write on every turn, not just on shutdown.
+            save_eternal = getattr(brain, "save_eternal", None)
+            if save_eternal is not None:
+                save_eternal()
             return self._send(200, {"reply": reply, "backend": _STATE["desc"],
                                     "trace": _STATE.get("last_trace", [])})
 

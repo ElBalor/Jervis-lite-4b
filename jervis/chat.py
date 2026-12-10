@@ -86,6 +86,12 @@ def main(argv=None):
             print(f"jervis: {reply}", flush=True)
     except KeyboardInterrupt:
         print()
+    # Persist this session's Eternal KV writes into the model folder, so
+    # the memory survives the process (next load re-attaches the diary).
+    written = brain.save_eternal(args.model)
+    if written:
+        print(f"[chat] eternal KV persisted -> {written[0].parent} "
+              f"({len(written)} files)", flush=True)
     print(f"[chat] diary sizes at exit: {brain.eternal_sizes()}", flush=True)
     return 0
 

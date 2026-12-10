@@ -515,6 +515,33 @@ class HFBrain:
                      if hasattr(m, "memory") and getattr(m, "memory", None)]
         return sizes
 
+    def save_eternal(self, model_path=None):
+        """Write the live diaries back to disk (``eternal_kv/`` in the model
+        folder). Every ``generate()`` already commits the turn's KV into
+        the in-RAM diaries via the layer wrappers; this is what makes
+        those writes survive the process, so memory is persistent across
+        restarts rather than only within one session. Returns the paths
+        written ([] when no diary is attached). Never raises: a memory
+        that cannot be saved must not kill the conversation -- it warns,
+        and the model keeps chatting with whatever it holds."""
+        if not self.diaries:
+            return []
+        base = pathlib.Path(model_path or getattr(self, "model_path", "."))
+        kv_dir = base / "eternal_kv"
+        written = []
+        try:
+            kv_dir.mkdir(parents=True, exist_ok=True)
+            for i, mem in enumerate(self.diaries):
+                f = kv_dir / f"layer{i:02d}.safetensors"
+                mem.save(f)
+                written.append(f)
+        except Exception as exc:  # noqa: BLE001 - warn, never kill chat
+            print(f"[memory] WARNING eternal KV save failed "
+                  f"({type(exc).__name__}: {exc}); diary kept in RAM only",
+                  flush=True)
+            return written
+        return written
+
     def answer(self, query, history=None):
         messages = [{"role": "system", "content": getattr(self, "system_prompt", SYSTEM_PROMPT)}]
         for turn in (history or [])[-8:]:
