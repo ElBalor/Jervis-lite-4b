@@ -264,6 +264,14 @@ def build_bundle(src, dst, variant=None, include_code=True, log=print):
     if not (src / "config.json").exists():
         raise FileNotFoundError(f"{src} is not a model folder (no config.json)")
     dst = pathlib.Path(dst)
+    # Guard: wiping dst must never delete src. A source inside (or equal
+    # to) the destination would be rmtree'd before copytree reads it.
+    _src_r, _dst_r = src.resolve(), dst.resolve()
+    if _src_r == _dst_r or _dst_r in _src_r.parents:
+        raise ValueError(
+            f"build_bundle: source {src} is inside destination {dst} -- "
+            "wiping the destination would delete the model before copying. "
+            "Put the source in a sibling folder instead.")
     if dst.exists():
         shutil.rmtree(dst)
     dst.mkdir(parents=True)

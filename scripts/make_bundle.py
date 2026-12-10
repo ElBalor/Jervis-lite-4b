@@ -69,10 +69,21 @@ def main():
 
     if args.quantize:
         qdir = out / f"{name}-4bit"
-        ok, msg = quantise(str(src), str(qdir / "model"), bits=4)
+        # Quantize into a SIBLING temp folder, never inside qdir/:
+        # build_bundle wipes its destination before copying, so a source
+        # nested under the destination would be deleted first (that was
+        # the Colab crash: quantize wrote qdir/model, build_bundle
+        # rmtree'd qdir, then copytree found nothing).
+        qmodel = out / f"{name}-4bit-model"
+        ok, msg = quantise(str(src), str(qmodel), bits=4)
         print(f"[quantize] {'ok' if ok else 'skipped'} -- {msg}")
         if ok:
-            qb = build_bundle(str(qdir / "model"), str(qdir), variant=tag)
+            try:
+                qb = build_bundle(str(qmodel), str(qdir), variant=tag)
+            finally:
+                if qmodel.exists():
+                    import shutil as _shutil
+                    _shutil.rmtree(qmodel, ignore_errors=True)
             bundles.append(qb)
             print(json.dumps(qb, indent=2))
 
