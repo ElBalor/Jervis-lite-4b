@@ -6,6 +6,15 @@ Created by **Elbàlor**, The Digital Necromancer.
 Four billion parameters. Complex attention. Memory addressed by tag.
 It sees continuously and it talks back.
 
+**Standing spec (must-have):** [`ARCHITECTURE_SPEC.md`](ARCHITECTURE_SPEC.md)
+— the non-negotiable Elbàlor stack specification. Exactly four PyPI
+packages; Jervis/Nematron are apps, never published; mechanism files
+byte-identical to the published wheel, additive-only changes;
+`gradient_reserve` / `phase_mem` / `thermal_state` / `C_obs`/`C_do`/
+`C_struct` stay separate; AdamW for pretraining, SGD (m=0.9) for continual
+learning. Any change that violates a line there is wrong. The spec ships
+verbatim inside every deploy bundle.
+
 ---
 
 ## Talk to it now

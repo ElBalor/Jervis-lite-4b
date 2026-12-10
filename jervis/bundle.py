@@ -215,7 +215,42 @@ next step).
   `python -m jervis.server --backend hf --model ./model --agentic`.
 
 Created by Elbàlor · S.T.A.R.L.A.B xAI.
+
+## Standing specification (must-have)
+
+`ARCHITECTURE_SPEC.md` in this folder is the non-negotiable Elbàlor stack
+specification: exactly four PyPI packages (`necrograft`, `mirror-dimension`,
+`qsa-attention`, `elbalor-neuron`); Jervis/Nematron are apps, never
+published; mechanism files byte-identical to the published wheel; states
+stay separate; AdamW pretraining / SGD-momentum continual learning. Any
+change that violates a line there is wrong, regardless of what it improves.
 """
+
+
+def _copy_spec(dst, log):
+    """Copy ARCHITECTURE_SPEC.md into the bundle (must-have, verbatim).
+
+    Search order: repo root next to the `jervis` package (the normal
+    checkout / Drive layout), then the GRIMOIRE root one level up, then
+    the working directory. If none is found the bundle still builds, but
+    loudly -- and the README says the spec ships with the repo. Returns
+    the path written, or None."""
+    here = pathlib.Path(__file__).resolve()
+    candidates = [
+        here.parent.parent / "ARCHITECTURE_SPEC.md",   # Jervis-lite-4b/
+        here.parent.parent.parent / "ARCHITECTURE_SPEC.md",  # GRIMOIRE/
+        pathlib.Path.cwd() / "ARCHITECTURE_SPEC.md",
+    ]
+    for c in candidates:
+        if c.is_file():
+            target = pathlib.Path(dst) / "ARCHITECTURE_SPEC.md"
+            shutil.copy2(c, target)
+            log(f"[bundle] ARCHITECTURE_SPEC.md (must-have) -> {target}")
+            return target
+    log("[bundle] WARNING ARCHITECTURE_SPEC.md not found next to the "
+        "package -- bundle built WITHOUT the standing spec. Copy it "
+        "next to jervis/ and rebuild.")
+    return None
 
 
 def build_bundle(src, dst, variant=None, include_code=True, log=print):
@@ -261,6 +296,7 @@ def build_bundle(src, dst, variant=None, include_code=True, log=print):
         log(f"[bundle] jervis_identity.json written into bundle: {var}")
 
     code_files = _copy_package_files(dst) if include_code else 0
+    spec_file = _copy_spec(dst, log)
     (dst / "run.py").write_text(_RUN_PY, encoding="utf-8")
     (dst / "run.sh").write_text(_RUN_SH, encoding="utf-8")
     (dst / "requirements.txt").write_text(
@@ -278,7 +314,8 @@ def build_bundle(src, dst, variant=None, include_code=True, log=print):
                           if f.is_file()) / 1e6, 1)
     info = {"bundle_dir": str(dst), "model_dir": str(model_dst),
             "variant": var, "name": ident_name, "parameters": params,
-            "code_files": code_files, "mb": size_mb,
+            "code_files": code_files, "spec": str(spec_file) if spec_file else None,
+            "mb": size_mb,
             "entrypoint": "python run.py  (or: python -m jervis.chat --model ./model)"}
     log(f"[bundle] {ident_name} ({var}) -> {dst} ({size_mb} MB) "
         f"-- folder IS the model, no zip, no hub")

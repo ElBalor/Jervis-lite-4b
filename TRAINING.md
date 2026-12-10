@@ -1,5 +1,10 @@
 # Training Jervis
 
+Governed by [`ARCHITECTURE_SPEC.md`](ARCHITECTURE_SPEC.md) (must-have,
+standing specification): exactly four PyPI packages, mechanism files
+never edited, states stay separate, AdamW pretraining / SGD(m=0.9)
+continual learning. Any training change that violates it is wrong.
+
 Two models, two purposes. Same stack, same command.
 
 | | `0.5b` | `4b` |
