@@ -44,7 +44,7 @@ REQUIREMENTS = (
     "torch",
     "safetensors",
     "necrograft>=0.2.4",
-    "qsa-attention>=0.3.5",
+    "qsa-attention>=0.3.7",
     "elbalor-neuron>=0.2.6",
     "mirror-dimension>=0.3.3",
     "bitsandbytes  # only needed for the 4-bit copy",

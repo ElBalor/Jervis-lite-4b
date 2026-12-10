@@ -10,7 +10,7 @@ dependencies = [
     # The architecture, installed from PyPI. Nothing is imported from a
     # sibling folder any more.
     "mirror-dimension>=0.3.3",
-    "qsa-attention>=0.3.5",
+    "qsa-attention>=0.3.7",
     "necrograft>=0.2.4",
     "elbalor-neuron>=0.2.6",
 ]

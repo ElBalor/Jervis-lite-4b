@@ -80,9 +80,11 @@ def _hints(exc):
     if "out of memory" in name.lower() or "OutOfMemoryError" in name:
         return [
             "GPU OUT OF MEMORY -- nothing is recoverable from a dead process.",
-            "Fixes, cheapest first: drop --max-len to 256; drop --batch to 1;",
+            "Fixes, cheapest first: shrink the diary hot read with "
+            "--memory-window 256; drop --max-len to 256; drop --batch to 1;",
             "drop --complex-graft (the complex adapters are the memory hog);",
-            "restart the runtime (Runtime > Restart) to clear fragmentation.",
+            "restart the runtime (Runtime > Restart) to clear fragmentation "
+            "(or rerun with PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True).",
             "best.pt from earlier epochs is still in --out if the run got that far.",
         ]
     if "No such file" in name or "FileNotFound" in name:
@@ -167,16 +169,32 @@ def _diary_sizes(diaries):
     return [getattr(d, "size", 0) for d in (diaries or [])]
 
 
+def _diary_commit(adapters, enabled):
+    """Suspend/resume Eternal KV commits on every grafted layer.
+
+    Eval and probe forwards must READ the diary (that is the trained
+    behaviour being measured) but must not GROW it: validation batches
+    committed like training steps used to pollute the shipped memory and
+    evict real entries at the cap. Layers without the knob are untouched."""
+    for layer in adapters or []:
+        if hasattr(layer, "commit_enabled"):
+            layer.commit_enabled = bool(enabled)
+
+
 def _eval_loss(model, rows, tok, device, limit=16):
     """Loss on held-out rows, in eval mode, without leaving the model changed.
 
     Only the loss is needed here, so gradients stay off and the trained
-    weights are untouched.
+    weights are untouched. Diary commits are suspended for the same
+    reason: scoring must not write into the persistent memory.
     """
     if not rows:
         return None
     was_training = model.training
     model.eval()
+    adapters = [m for m in model.modules()
+                if hasattr(m, "commit_enabled") and hasattr(m, "adapter")]
+    _diary_commit(adapters, False)
     total, seen = 0.0, 0
     with torch.no_grad():
         for i in range(0, min(len(rows), limit), 2):
@@ -188,6 +206,7 @@ def _eval_loss(model, rows, tok, device, limit=16):
                                    ignore_index=-100)
             total += float(loss)
             seen += 1
+    _diary_commit(adapters, True)
     if was_training:
         model.train()
     return total / max(seen, 1)
@@ -275,6 +294,14 @@ def _main_inner():
                          "and a 512-token training step commits ~512 entries, "
                          "so a 4096 cap was exhausted in ~8 steps and then "
                          "truncated the oldest history every forward)")
+    ap.add_argument("--memory-window", type=int, default=1024,
+                    help="hot-read bound: how many of the newest diary "
+                         "entries join each forward as attention columns "
+                         "(qsa-attention >= 0.3.7). The diary itself still "
+                         "persists in full; this only bounds the per-step "
+                         "read, without which attention cost -- and VRAM -- "
+                         "grow with every committed entry until the run OOMs "
+                         "mid-training. 0 = read the whole diary (legacy).")
     ap.add_argument("--snn", action="store_true", default=True,
                     help="train the Whisper SNN sensory encoder inside "
                          "this run (default on); use --no-snn to skip")
@@ -323,6 +350,7 @@ def _main_inner():
         f"on top {args.num_upper_layers} layers · complex {args.complex_graft} · "
         f"born-head {args.born_head}")
     log(f"[train] eternal  : KV diary {args.eternal_kv} entries/layer · "
+        f"hot read {args.memory_window or 'whole diary'} · "
         f"snn {args.snn} ({args.snn_steps_per_epoch}/epoch) · "
         f"merge {args.merge} -> {out_dir / 'merged' if args.merge else '(off)'}")
     log("=" * 72)
@@ -388,7 +416,8 @@ def _main_inner():
         kv = args.n_kv_heads or _pick_kv_heads(n_heads)
         adapters = apply_complex_graft(
             model, d_model=cfg.hidden_size, n_heads=n_heads, n_kv_heads=kv,
-            num_upper_layers=args.complex_graft)
+            num_upper_layers=args.complex_graft,
+            memory_window=args.memory_window or None)
         log(f"[complex-graft] {len(adapters)} layers · {n_heads} heads / "
             f"{kv} kv heads · complex GQA + Elbàlor neuron")
 
@@ -475,14 +504,16 @@ def _main_inner():
 
     # Before-loss, so "it trains" is a measurement and not a claim.
     model.eval()
+    _diary_commit(adapters, False)
     with torch.no_grad():
         probe = collate((val_rows or rows)[:2], tok.pad_token_id)
         probe = [t.to(device) for t in probe]
         logits = model(input_ids=probe[0], attention_mask=probe[2]).logits
         before = F.cross_entropy(
             logits[:, :-1].reshape(-1, logits.size(-1)),
-            probe[1][:, 1:].reshape(-1), ignore_index=-100).item()
+            probe[1][:, 1:].reshape(-1),             ignore_index=-100).item()
     log(f"[eval] loss before training {before:.4f}")
+    _diary_commit(adapters, True)
 
     model.train()
     t0 = time.time()
@@ -523,6 +554,8 @@ def _main_inner():
                 break
         mean = total / max(seen, 1)
         val = _eval_loss(model, val_rows, tok, device) if val_rows else None
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
         history.append({"epoch": epoch + 1, "loss": round(mean, 4),
                         "val": round(val, 4) if val is not None else None,
                         "lr": float(sched.get_last_lr()[0]),
@@ -592,13 +625,15 @@ def _main_inner():
         log("[best] no held-out split improved -- merging final-epoch weights")
 
     model.eval()
+    _diary_commit(adapters, False)
     with torch.no_grad():
         probe = collate((val_rows or rows)[:2], tok.pad_token_id)
         probe = [t.to(device) for t in probe]
         logits = model(input_ids=probe[0], attention_mask=probe[2]).logits
         after = F.cross_entropy(
             logits[:, :-1].reshape(-1, logits.size(-1)),
-            probe[1][:, 1:].reshape(-1), ignore_index=-100).item()
+            probe[1][:, 1:].reshape(-1),             ignore_index=-100).item()
+    _diary_commit(adapters, True)
     log(f"[eval] loss after training {after:.4f}  (delta {after-before:+.4f})")
 
     out = out_dir
@@ -642,6 +677,7 @@ def _main_inner():
                         "n_heads": model.config.num_attention_heads,
                         "n_kv_heads": args.n_kv_heads or _pick_kv_heads(
                             model.config.num_attention_heads),
+                        "memory_window": args.memory_window or None,
                         "count": len(adapters)}
         torch.save(complex_blob, out / "complex_graft.pt")
         log(f"[save] complex adapters -> {out/'complex_graft.pt'}")

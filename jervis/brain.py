@@ -415,7 +415,8 @@ class HFBrain:
             layers = apply_complex_graft(
                 self.model, d_model=self.model.config.hidden_size,
                 n_heads=meta["n_heads"], n_kv_heads=meta["n_kv_heads"],
-                num_upper_layers=meta["count"])
+                num_upper_layers=meta["count"],
+                memory_window=meta.get("memory_window", 1024))
             for i, layer in enumerate(layers):
                 layer.adapter.load_state_dict(meta["state"][f"layer{i}"])
 
