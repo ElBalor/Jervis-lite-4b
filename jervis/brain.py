@@ -384,8 +384,46 @@ class HFBrain:
         _local = pathlib.Path(str(model_path)).is_dir()
         _lfo = True if _local else local_files_only
         self.tok = AutoTokenizer.from_pretrained(model_path, local_files_only=_lfo)
+        # Quantized deploy folders (4-bit NF4 from jervis.quantize) store
+        # packed weights; loading them as plain Linear layers fails with a
+        # shape mismatch (e.g. [2179072, 1] checkpoint vs [896, 4864] layer).
+        # Detect quantization from the folder's own config/identity and load
+        # with transformers' quantization support instead. Full-precision
+        # folders have no quantization_config and keep the original path.
+        _load_kwargs = {"torch_dtype": "auto", "device_map": "auto",
+                        "local_files_only": _lfo}
+        _cfg_path = pathlib.Path(str(model_path)) / "config.json"
+        _qb = None
+        if _cfg_path.exists():
+            try:
+                _qb = json.loads(_cfg_path.read_text(encoding="utf-8")).get(
+                    "quantization_config")
+            except Exception:  # noqa: BLE001 - fall through to identity check
+                _qb = None
+        if not _qb:
+            _ifile0 = pathlib.Path(str(model_path)) / "jervis_identity.json"
+            if _ifile0.exists():
+                try:
+                    _qb = json.loads(_ifile0.read_text(
+                        encoding="utf-8")).get("quantized")
+                except Exception:  # noqa: BLE001
+                    _qb = None
+        if _qb:
+            from transformers import BitsAndBytesConfig
+            if not torch.cuda.is_available():
+                raise RuntimeError(
+                    "this folder is a 4-bit quantized model and needs a "
+                    "CUDA GPU + bitsandbytes to load (pip install "
+                    "bitsandbytes). On a CPU-only machine use the "
+                    "full-precision folder instead (jervis-lite-0.5b), "
+                    "which loads anywhere.")
+            _load_kwargs["quantization_config"] = BitsAndBytesConfig(
+                load_in_4bit=True,
+                bnb_4bit_quant_type="nf4",
+                bnb_4bit_compute_dtype=torch.bfloat16)
+            _load_kwargs["device_map"] = {"": 0}
         self.model = AutoModelForCausalLM.from_pretrained(
-            model_path, torch_dtype="auto", device_map="auto", local_files_only=_lfo)
+            model_path, **_load_kwargs)
         if adapter:
             from peft import PeftModel
             self.model = PeftModel.from_pretrained(self.model, adapter)

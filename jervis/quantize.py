@@ -25,13 +25,22 @@ _SKIP_SUFFIXES = (".safetensors",)
 
 
 def _copy_sidecars(src, dst):
-    """Copy everything that is not a weight shard, plus the identity."""
+    """Copy everything that is not a weight shard, plus the identity.
+
+    Never copies config.json (or generation_config.json): the quantized
+    folder's config is written by save_pretrained from the loaded
+    quantized model and carries the bitsandbytes quantization_config
+    the loader needs to rebuild 4-bit layers. Overwriting it with the
+    full-precision source config made the 4-bit folder unloadable --
+    plain Linear layers met flat NF4-packed tensors."""
     src, dst = pathlib.Path(src), pathlib.Path(dst)
     dst.mkdir(parents=True, exist_ok=True)
     for f in src.rglob("*"):
         if not f.is_file():
             continue
-        if f.suffix in _SKIP_SUFFIXES or f.name == "model.safetensors.index.json":
+        if f.suffix in _SKIP_SUFFIXES or f.name in (
+                "model.safetensors.index.json", "config.json",
+                "generation_config.json"):
             continue
         target = dst / f.relative_to(src)
         target.parent.mkdir(parents=True, exist_ok=True)
