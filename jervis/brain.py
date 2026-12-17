@@ -417,6 +417,9 @@ class HFBrain:
         _local = pathlib.Path(str(model_path)).is_dir()
         _lfo = True if _local else local_files_only
         self.tok = _TokCls.from_pretrained(model_path, local_files_only=_lfo)
+        _t = getattr(self.tok, "tokenizer", self.tok)
+        if getattr(_t, "pad_token", None) is None:
+            _t.pad_token = getattr(_t, "eos_token", None)
         self.is_vl = _is_vl
         # Quantized deploy folders (4-bit NF4 from jervis.quantize) store
         # packed weights; loading them as plain Linear layers fails with a

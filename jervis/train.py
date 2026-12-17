@@ -410,8 +410,13 @@ def _main_inner():
     log(f"[backbone] {args.model}")
     tok = _TokCls.from_pretrained(args.model,
                                   local_files_only=args.local_files_only)
-    if tok.pad_token is None:
-        tok.pad_token = tok.eos_token
+    _tok = getattr(tok, "tokenizer", tok)
+    if getattr(_tok, "pad_token", None) is None:
+        _tok.pad_token = getattr(_tok, "eos_token", None)
+    if getattr(tok, "pad_token", None) is None and getattr(tok, "tokenizer", None) is not None:
+        tok.pad_token = tok.tokenizer.pad_token
+    if getattr(tok, "pad_token_id", None) is None:
+        tok.pad_token_id = getattr(_tok, "pad_token_id", None)
 
     if torch.cuda.is_available():
         # T4 has no bf16: fall back to fp16 or the run dies at the first matmul.
