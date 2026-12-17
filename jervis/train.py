@@ -490,6 +490,13 @@ def _main_inner():
     model.config.use_cache = False
 
     _layers = _find_decoder_layers(model)
+    # VL configs store hidden_size / num_attention_heads under text_config.
+    # Expose them on the top-level config so package helpers that read
+    # model.config work unchanged.
+    _cfg = getattr(model.config, "text_config", model.config)
+    for _attr in ("hidden_size", "num_attention_heads"):
+        if not hasattr(model.config, _attr) and hasattr(_cfg, _attr):
+            setattr(model.config, _attr, getattr(_cfg, _attr))
     # Monkeypatch the package helpers so VL models (nested language_model)
     # resolve their block list.
     try:
@@ -531,11 +538,12 @@ def _main_inner():
     adapters = []
     if args.complex_graft:
         from qsa.complex_gqa import apply_complex_graft
-        cfg = model.config
+        cfg = getattr(model.config, "text_config", model.config)
         n_heads = getattr(cfg, "num_attention_heads")
         kv = args.n_kv_heads or _pick_kv_heads(n_heads)
+        _hs = getattr(cfg, "hidden_size", None) or getattr(model.config, "hidden_size", None)
         adapters = apply_complex_graft(
-            model, d_model=cfg.hidden_size, n_heads=n_heads, n_kv_heads=kv,
+            model, d_model=_hs, n_heads=n_heads, n_kv_heads=kv,
             num_upper_layers=args.complex_graft,
             memory_window=args.memory_window or None)
         log(f"[complex-graft] {len(adapters)} layers · {n_heads} heads / "
@@ -609,7 +617,7 @@ def _main_inner():
     if adapters and args.eternal_kv > 0:
         try:
             from mirror_dimension import EternalMemory
-            cfg = model.config
+            cfg = getattr(model.config, "text_config", model.config)
             kv_heads = args.n_kv_heads or _pick_kv_heads(
                 cfg.num_attention_heads)
             head_dim = cfg.hidden_size // cfg.num_attention_heads
@@ -876,9 +884,9 @@ def _main_inner():
             for i, layer in enumerate(adapters)
         }
         complex_blob = {"state": module_state,
-                        "n_heads": model.config.num_attention_heads,
+                        "n_heads": getattr(model.config, "text_config", model.config).num_attention_heads,
                         "n_kv_heads": args.n_kv_heads or _pick_kv_heads(
-                            model.config.num_attention_heads),
+                            getattr(model.config, "text_config", model.config).num_attention_heads),
                         "memory_window": args.memory_window or None,
                         "count": len(adapters)}
         torch.save(complex_blob, out / "complex_graft.pt")

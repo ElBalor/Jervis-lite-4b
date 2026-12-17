@@ -99,7 +99,8 @@ def apply_phantom_gate(model, num_upper_layers: int = 4, rank: int = 16,
         raise AttributeError("no decoder layer list found (model.model.layers)")
     if high_precision is None:
         high_precision = not torch.cuda.is_available()
-    d_model = int(getattr(model.config, "hidden_size"))
+    _cfg = getattr(model.config, "text_config", model.config)
+    d_model = int(getattr(_cfg, "hidden_size"))
 
     branches = []
     for idx in range(max(0, len(blocks) - num_upper_layers), len(blocks)):

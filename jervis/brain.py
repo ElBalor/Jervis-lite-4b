@@ -486,6 +486,12 @@ class HFBrain:
                 head.alpha.copy_(meta["alpha"])
             self.model.lm_head = head
 
+        # VL configs store hidden_size / num_attention_heads under text_config.
+        # Expose them on the top-level config so package helpers work.
+        _cfg = getattr(self.model.config, "text_config", self.model.config)
+        for _attr in ("hidden_size", "num_attention_heads"):
+            if not hasattr(self.model.config, _attr) and hasattr(_cfg, _attr):
+                setattr(self.model.config, _attr, getattr(_cfg, _attr))
         # Resolve the decoder block list for VL models (nested language_model)
         # and monkeypatch the package helpers.
         import torch.nn as _nn
