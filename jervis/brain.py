@@ -477,8 +477,9 @@ class HFBrain:
             from .born import GraftedBornHead
             meta = torch.load(born_file, map_location="cpu")
             vocab = self.model.get_output_embeddings().weight.shape[0]
+            _hs = getattr(self.model.config, "hidden_size", None) or getattr(getattr(self.model.config, "text_config", None), "hidden_size", None)
             head = GraftedBornHead(self.model.lm_head,
-                                   self.model.config.hidden_size, vocab)
+                                   _hs, vocab)
             head.down.load_state_dict(meta["down"])
             head.up.load_state_dict(meta["up"])
             with torch.no_grad():
@@ -522,8 +523,9 @@ class HFBrain:
         if graft_file.exists():
             from qsa.complex_gqa import apply_complex_graft
             meta = torch.load(graft_file, map_location="cpu")
+            _hs = getattr(self.model.config, "hidden_size", None) or getattr(getattr(self.model.config, "text_config", None), "hidden_size", None)
             layers = apply_complex_graft(
-                self.model, d_model=self.model.config.hidden_size,
+                self.model, d_model=_hs,
                 n_heads=meta["n_heads"], n_kv_heads=meta["n_kv_heads"],
                 num_upper_layers=meta["count"],
                 memory_window=meta.get("memory_window", 1024))

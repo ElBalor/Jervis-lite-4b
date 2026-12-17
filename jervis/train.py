@@ -522,7 +522,8 @@ def _main_inner():
     if args.born_head:
         from .born import GraftedBornHead
         vocab = model.get_output_embeddings().weight.shape[0]
-        born = GraftedBornHead(model.lm_head, model.config.hidden_size, vocab)
+        _hs = getattr(model.config, "hidden_size", None) or getattr(getattr(model.config, "text_config", None), "hidden_size", None)
+        born = GraftedBornHead(model.lm_head, _hs, vocab)
         model.lm_head = born
         log(f"[born-head] grafted onto the pretrained head ({vocab} tokens), "
               f"zero-init => base logits at step 0")
@@ -587,7 +588,8 @@ def _main_inner():
         try:
             hd = None
             if args.archd_hidden > 0:
-                hd = (args.archd_hidden, model.config.hidden_size)
+                _hs = getattr(model.config, "hidden_size", None) or getattr(getattr(model.config, "text_config", None), "hidden_size", None)
+                hd = (args.archd_hidden, _hs)
             archd = apply_archd_mlp_branch(
                 model, num_upper_layers=args.archd,
                 hidden_dims=hd)
