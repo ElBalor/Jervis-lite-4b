@@ -99,6 +99,43 @@ from .brain import BACKBONE_ID
 from .dataset import DATA, build
 
 
+def _find_decoder_layers(model):
+    """Locate the transformer block list for any HF causal/VL model."""
+    import torch.nn as nn
+    found = []
+
+    def rec(m):
+        if isinstance(m, nn.ModuleList) and len(m) > 0:
+            first = m[0]
+            if (hasattr(first, "self_attn") or hasattr(first, "attention")
+                    or hasattr(first, "mlp")):
+                found.append(m)
+        for c in m.children():
+            rec(c)
+
+    rec(model)
+    if not found:
+        # fallback to common attribute paths
+        for path in ("model.layers", "model.language_model.layers",
+                     "language_model.model.layers", "model.decoder.layers",
+                     "transformer.h", "layers"):
+            obj = model
+            for part in path.split("."):
+                obj = getattr(obj, part, None)
+                if obj is None:
+                    break
+            if obj is not None:
+                try:
+                    found.append(list(obj))
+                except Exception:  # noqa: BLE001
+                    pass
+                break
+    if not found:
+        return None
+    # pick the deepest / longest list
+    return max(found, key=lambda x: len(x))
+
+
 def _pick_kv_heads(n_heads, cap=4):
     for k in range(min(cap, n_heads), 0, -1):
         if n_heads % k == 0:
@@ -310,6 +347,8 @@ def _main_inner():
                     help="0 = pick the largest divisor of n_heads <= 4")
     ap.add_argument("--local-files-only", action="store_true")
     ap.add_argument("--load-in-4bit", action="store_true")
+    ap.add_argument("--multi-gpu", action="store_true",
+                    help="spread the model across all visible GPUs")
     ap.add_argument("--out", default="runs/jervis-graft",
                     help="run folder; on Colab point this at Drive so every "
                          "write is durable from the first byte")
@@ -436,17 +475,47 @@ def _main_inner():
         kwargs["device_map"] = {"": 0} if torch.cuda.is_available() else "auto"
         model = _ModelCls.from_pretrained(args.model, **kwargs)
     else:
-        model = _ModelCls.from_pretrained(
-            args.model, torch_dtype=dtype, **kwargs).to(device)
+        if args.multi_gpu and torch.cuda.device_count() > 1:
+            kwargs["device_map"] = "auto"
+            model = _ModelCls.from_pretrained(
+                args.model, torch_dtype=dtype, **kwargs)
+            device = "cuda:0"
+        else:
+            model = _ModelCls.from_pretrained(
+                args.model, torch_dtype=dtype, **kwargs).to(device)
     # The first layers are frozen, so checkpointing needs inputs that carry a
     # graph or it has nothing to recompute from.
     model.enable_input_require_grads()
     model.gradient_checkpointing_enable()
     model.config.use_cache = False
 
+    _layers = _find_decoder_layers(model)
+    # Monkeypatch the package helpers so VL models (nested language_model)
+    # resolve their block list.
+    try:
+        import necrograft.graft as _ng
+        _ng._find_layers = lambda m: (_layers, "layers")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import qsa.complex_gqa as _cq
+        _cq._blocks = lambda m: _layers
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import elbalor.graft as _eg
+        _eg._blocks = lambda m: _layers
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import jervis.phantom_graft as _pg
+        _pg._blocks = lambda m: _layers
+    except Exception:  # noqa: BLE001
+        pass
     grafted = apply_necrograft(model, expansion_dim=args.expansion_dim,
                                num_upper_layers=args.num_upper_layers,
-                               variant=args.variant)
+                               variant=args.variant,
+                               layers=_layers)
     log(f"[necrograft] {len(grafted)} projection modules")
 
     born = None

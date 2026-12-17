@@ -485,6 +485,36 @@ class HFBrain:
                 head.alpha.copy_(meta["alpha"])
             self.model.lm_head = head
 
+        # Resolve the decoder block list for VL models (nested language_model)
+        # and monkeypatch the package helpers.
+        import torch.nn as _nn
+        _found = []
+        def _rec(m):
+            if isinstance(m, _nn.ModuleList) and len(m) > 0:
+                first = m[0]
+                if (hasattr(first, "self_attn") or hasattr(first, "attention")
+                        or hasattr(first, "mlp")):
+                    _found.append(m)
+            for c in m.children():
+                _rec(c)
+        _rec(self.model)
+        _layers = max(_found, key=lambda x: len(x)) if _found else None
+        try:
+            import qsa.complex_gqa as _cq
+            _cq._blocks = lambda m: _layers
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            import jervis.phantom_graft as _pg
+            _pg._blocks = lambda m: _layers
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            import elbalor.graft as _eg
+            _eg._blocks = lambda m: _layers
+        except Exception:  # noqa: BLE001
+            pass
+
         # If the build shipped complex QSA adapters, re-attach them. They are a
         # residual branch, so they live beside the merged weights, not inside
         # them — loading them is what makes the folder complete.
