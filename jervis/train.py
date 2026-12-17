@@ -144,13 +144,16 @@ def _pick_kv_heads(n_heads, cap=4):
 
 
 def load_pairs(path, tok):
+    _t = getattr(tok, "tokenizer", tok)
+    _eos = getattr(tok, "eos_token", None) or getattr(_t, "eos_token", "")
+    _apply = getattr(tok, "apply_chat_template", None) or getattr(_t, "apply_chat_template", None)
     rows = []
     for line in pathlib.Path(path).read_text(encoding="utf-8").splitlines():
         row = json.loads(line)
         msgs = row["messages"]
-        prompt = tok.apply_chat_template(msgs[:-1], tokenize=False,
-                                        add_generation_prompt=True)
-        full = prompt + msgs[-1]["content"] + tok.eos_token
+        prompt = _apply(msgs[:-1], tokenize=False,
+                        add_generation_prompt=True)
+        full = prompt + msgs[-1]["content"] + _eos
         rows.append((prompt, full))
     return rows
 
@@ -929,13 +932,16 @@ def _main_inner():
 
         # Generate before the dtype change so the check runs in full precision.
         model.eval()
+        _eos_id = getattr(tok, "eos_token_id", None) or getattr(getattr(tok, "tokenizer", tok), "eos_token_id", None)
         ids = tok.apply_chat_template(
             [{"role": "user", "content": args.smoke_prompt}],
             tokenize=True, add_generation_prompt=True, return_tensors="pt")
         ids = ids.to(next(model.parameters()).device)
+        if hasattr(ids, "input_ids"):
+            ids = ids.input_ids
         with torch.no_grad():
             gen = model.generate(ids, max_new_tokens=48, do_sample=False,
-                                 pad_token_id=tok.eos_token_id)
+                                 pad_token_id=_eos_id)
         sample = tok.decode(gen[0][ids.shape[-1]:], skip_special_tokens=True)
         log(f"[smoke] {args.smoke_prompt!r} -> {sample!r}")
 
@@ -945,10 +951,14 @@ def _main_inner():
             qids = tok.apply_chat_template([{"role": "user", "content": q}],
                                            tokenize=True,
                                            add_generation_prompt=True,
-                                           return_tensors="pt").to(ids.device)
+                                           return_tensors="pt")
+            if hasattr(qids, "input_ids"):
+                qids = qids.input_ids
+            qids = qids.to(ids.device)
+            _eos_id = getattr(tok, "eos_token_id", None) or getattr(getattr(tok, "tokenizer", tok), "eos_token_id", None)
             with torch.no_grad():
                 g = model.generate(qids, max_new_tokens=48, do_sample=False,
-                                   pad_token_id=tok.eos_token_id)
+                                   pad_token_id=_eos_id)
             ans = tok.decode(g[0][qids.shape[-1]:], skip_special_tokens=True)
             leaked = any(w in ans.lower() for w in ("qwen", "alibaba", "tongyi"))
             log(f"  {'LEAK' if leaked else 'ok  '}  {q} -> {ans.strip()[:90]}")
