@@ -462,8 +462,10 @@ def _main_inner():
         tok.pad_token_id = getattr(_tok, "pad_token_id", None)
 
     if torch.cuda.is_available():
-        # T4 has no bf16: fall back to fp16 or the run dies at the first matmul.
-        dtype = (torch.bfloat16 if torch.cuda.is_bf16_supported()
+        # bf16 needs compute capability >= 8 (Ampere+). T4 (7.5) does not
+        # support it, and elbalor's complex path breaks on bf16 anyway.
+        _cc = torch.cuda.get_device_capability(0)[0]
+        dtype = (torch.bfloat16 if _cc >= 8 and torch.cuda.is_bf16_supported()
                  else torch.float16)
         device = "cuda"
     else:
