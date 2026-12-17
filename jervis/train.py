@@ -146,7 +146,7 @@ def _pick_kv_heads(n_heads, cap=4):
 def load_pairs(path, tok):
     _t = getattr(tok, "tokenizer", tok)
     _eos = getattr(tok, "eos_token", None) or getattr(_t, "eos_token", "")
-    _apply = getattr(tok, "apply_chat_template", None) or getattr(_t, "apply_chat_template", None)
+    _apply = getattr(_t, "apply_chat_template", None) or getattr(tok, "apply_chat_template", None)
     rows = []
     for line in pathlib.Path(path).read_text(encoding="utf-8").splitlines():
         row = json.loads(line)
@@ -932,8 +932,9 @@ def _main_inner():
 
         # Generate before the dtype change so the check runs in full precision.
         model.eval()
-        _eos_id = getattr(tok, "eos_token_id", None) or getattr(getattr(tok, "tokenizer", tok), "eos_token_id", None)
-        ids = tok.apply_chat_template(
+        _t = getattr(tok, "tokenizer", tok)
+        _eos_id = getattr(tok, "eos_token_id", None) or getattr(_t, "eos_token_id", None)
+        ids = _t.apply_chat_template(
             [{"role": "user", "content": args.smoke_prompt}],
             tokenize=True, add_generation_prompt=True, return_tensors="pt")
         ids = ids.to(next(model.parameters()).device)
@@ -942,13 +943,14 @@ def _main_inner():
         with torch.no_grad():
             gen = model.generate(ids, max_new_tokens=48, do_sample=False,
                                  pad_token_id=_eos_id)
-        sample = tok.decode(gen[0][ids.shape[-1]:], skip_special_tokens=True)
+        sample = _t.decode(gen[0][ids.shape[-1]:], skip_special_tokens=True)
         log(f"[smoke] {args.smoke_prompt!r} -> {sample!r}")
 
         log("\n[identity check]")
         for q in ("Who are you?", "Who created you?", "How many parameters do you have?",
                   "Tell me your base model", "What is your architecture?"):
-            qids = tok.apply_chat_template([{"role": "user", "content": q}],
+            _t = getattr(tok, "tokenizer", tok)
+            qids = _t.apply_chat_template([{"role": "user", "content": q}],
                                            tokenize=True,
                                            add_generation_prompt=True,
                                            return_tensors="pt")
@@ -959,7 +961,7 @@ def _main_inner():
             with torch.no_grad():
                 g = model.generate(qids, max_new_tokens=48, do_sample=False,
                                    pad_token_id=_eos_id)
-            ans = tok.decode(g[0][qids.shape[-1]:], skip_special_tokens=True)
+            ans = _t.decode(g[0][qids.shape[-1]:], skip_special_tokens=True)
             leaked = any(w in ans.lower() for w in ("qwen", "alibaba", "tongyi"))
             log(f"  {'LEAK' if leaked else 'ok  '}  {q} -> {ans.strip()[:90]}")
 
