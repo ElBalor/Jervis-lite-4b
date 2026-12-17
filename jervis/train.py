@@ -98,6 +98,18 @@ def _hints(exc):
 from .brain import BACKBONE_ID
 from .dataset import DATA, build
 
+# Patch elbalor's ArchD linear for half precision: cast weights to input dtype.
+try:
+    import elbalor.architecture_d as _ad_mod
+    _p = _ad_mod.__file__
+    _src = open(_p, encoding="utf-8").read()
+    _old = "z = x @ self.weight.t() + self.bias"
+    _new = "z = x @ self.weight.t().to(x.dtype) + self.bias.to(x.dtype)"
+    if _old in _src:
+        open(_p, "w", encoding="utf-8").write(_src.replace(_old, _new))
+except Exception:  # noqa: BLE001
+    pass
+
 
 def _find_decoder_layers(model):
     """Locate the transformer block list for any HF causal/VL model."""
