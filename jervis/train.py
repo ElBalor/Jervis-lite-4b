@@ -98,7 +98,7 @@ def _hints(exc):
 from .brain import BACKBONE_ID
 from .dataset import DATA, build
 
-# Patch elbalor's ArchD linear for half precision: cast weights to input dtype.
+# Patch elbalor's ArchD for half precision: run internals in float32.
 try:
     import elbalor.architecture_d as _ad_mod
     _p = _ad_mod.__file__
@@ -108,6 +108,27 @@ try:
                  "z = x @ self.weight.t().to(x.dtype) + self.bias.to(x.dtype)"):
         if _old in _src:
             _src = _src.replace(_old, _new)
+    open(_p, "w", encoding="utf-8").write(_src)
+except Exception:  # noqa: BLE001
+    pass
+try:
+    import elbalor.model as _em_mod
+    _p = _em_mod.__file__
+    _src = open(_p, encoding="utf-8").read()
+    _old = "    def forward(self, x, task_idx=0):\n        x = torch.complex(x, torch.zeros_like(x))\n"
+    _new = ("    def forward(self, x, task_idx=0):\n"
+            "        in_dtype = x.dtype\n"
+            "        x = torch.complex(x.float(), torch.zeros_like(x, dtype=torch.float32))\n")
+    if _old in _src:
+        _src = _src.replace(_old, _new)
+    _old2 = ("        if self.task_bias_mode == \"fixed\":\n"
+             "            return self.heads[task_idx](h)\n"
+             "        return self.heads[0](h)")
+    _new2 = ("        if self.task_bias_mode == \"fixed\":\n"
+             "            return self.heads[task_idx](h).to(in_dtype)\n"
+             "        return self.heads[0](h).to(in_dtype)")
+    if _old2 in _src:
+        _src = _src.replace(_old2, _new2)
     open(_p, "w", encoding="utf-8").write(_src)
 except Exception:  # noqa: BLE001
     pass
