@@ -24,6 +24,7 @@ Everything comes from `pip install`. No sibling folders, no vendored code:
 | position | `mirror-dimension` | tag-native phase RoPE — address **and** resonance |
 | memory | `mirror-dimension` | Eternal KV, tag-addressed, layered |
 | neuron | `elbalor-neuron` | `elbalor.ElbalorNeuron` (ArchD) |
+| delta memory | `phantom-gate` | Vesper (fast, phase-turning) + Requiem (slow, exact log), reversible forget |
 | W-expansion | `necrograft` | `apply_necrograft` on attention/MLP projections |
 | LM head | local (`jervis/born.py`) | `GraftedBornHead` on the frozen Qwen head |
 
@@ -39,7 +40,7 @@ to `site-packages`, not to a checkout.
 ## Install
 
 ```bash
-pip install "qsa-attention[neuron]" mirror-dimension elbalor-neuron necrograft
+pip install "qsa-attention[neuron]" mirror-dimension elbalor-neuron necrograft phantom-gate
 pip install -r requirements.txt      # transformers, datasets, peft, ...
 ```
 
@@ -49,7 +50,7 @@ No version numbers to remember: the fixed builds are simply the latest on PyPI
 the one case pip will not touch on its own — there, upgrade it:
 
 ```bash
-pip install -U qsa-attention elbalor-neuron necrograft mirror-dimension
+pip install -U qsa-attention elbalor-neuron necrograft mirror-dimension phantom-gate
 ```
 
 Keep `transformers>=4.44,<5` (the notebooks pin it; transformers 5.x breaks

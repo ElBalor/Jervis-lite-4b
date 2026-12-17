@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import gc
 import json
 import math
 import os
@@ -81,7 +82,7 @@ def _hints(exc):
         return [
             "GPU OUT OF MEMORY -- nothing is recoverable from a dead process.",
             "Fixes, cheapest first: shrink the diary hot read with "
-            "--memory-window 256; drop --max-len to 256; drop --batch to 1;",
+            "--memory-window 256; drop --max-len to 512; drop --batch to 1;",
             "drop --complex-graft (the complex adapters are the memory hog);",
             "restart the runtime (Runtime > Restart) to clear fragmentation "
             "(or rerun with PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True).",
@@ -181,6 +182,29 @@ def _diary_commit(adapters, enabled):
             layer.commit_enabled = bool(enabled)
 
 
+def _supervised_loss(model, ids, labels, mask):
+    """Cross-entropy over supervised positions only.
+
+    The old path built logits for every position: batch 1 x up to 1024
+    tokens x 151,936 vocab in fp32 is hundreds of MB, and on a 15 GB T4
+    the 4B run OOMed in the LM head. Only answer tokens carry loss
+    (prompt is -100), so run the head on those hidden states alone.
+    Same loss, far less memory."""
+    base = getattr(model, "model", None)
+    if base is None:
+        logits = model(input_ids=ids, attention_mask=mask).logits
+        return F.cross_entropy(logits[:, :-1].reshape(-1, logits.size(-1)).float(),
+                               labels[:, 1:].reshape(-1), ignore_index=-100)
+    hidden = base(input_ids=ids, attention_mask=mask).last_hidden_state
+    shift_hidden = hidden[:, :-1]
+    shift_labels = labels[:, 1:]
+    sel = shift_labels != -100
+    if int(sel.sum()) == 0:
+        return hidden.sum() * 0.0
+    logits = model.lm_head(shift_hidden[sel])
+    return F.cross_entropy(logits.float(), shift_labels[sel])
+
+
 def _eval_loss(model, rows, tok, device, limit=16):
     """Loss on held-out rows, in eval mode, without leaving the model changed.
 
@@ -199,11 +223,8 @@ def _eval_loss(model, rows, tok, device, limit=16):
     with torch.no_grad():
         for i in range(0, min(len(rows), limit), 2):
             ids, labels, mask = collate(rows[i:i + 2], tok.pad_token_id)
-            logits = model(input_ids=ids.to(device),
-                           attention_mask=mask.to(device)).logits
-            loss = F.cross_entropy(logits[:, :-1].reshape(-1, logits.size(-1)),
-                                   labels[:, 1:].to(device).reshape(-1),
-                                   ignore_index=-100)
+            ids, labels, mask = ids.to(device), labels.to(device), mask.to(device)
+            loss = _supervised_loss(model, ids, labels, mask)
             total += float(loss)
             seen += 1
     _diary_commit(adapters, True)
@@ -258,7 +279,7 @@ def _main_inner():
     ap.add_argument("--data", default=str(DATA))
     ap.add_argument("--extra-data", action="append", default=[],
                     help="extra SFT files, e.g. data/routing_sft.jsonl for the 4B agent")
-    ap.add_argument("--epochs", type=int, default=12)
+    ap.add_argument("--epochs", type=int, default=10)
     ap.add_argument("--lr", type=float, default=5e-4)
     ap.add_argument("--batch", type=int, default=2)
     ap.add_argument("--grad-accum", type=int, default=4)
@@ -269,6 +290,22 @@ def _main_inner():
                     help="graft the Born readout onto the pretrained LM head")
     ap.add_argument("--complex-graft", type=int, default=0,
                     help="number of top layers to attach the complex QSA path to")
+    ap.add_argument("--phantom-gate", type=int, default=0,
+                    help="number of top layers to attach the Phantom Gate "
+                         "complex delta-rule memory to (0 = off, bit-identical "
+                         "to a run without it)")
+    ap.add_argument("--phantom-rank", type=int, default=16,
+                    help="latent rank of each Phantom Gate state")
+    ap.add_argument("--phantom-bands", type=int, default=3,
+                    help="forget bands per Phantom Gate state; the best 200-step "
+                         "ablation was 3 bands with phase off (2.4591 val)")
+    ap.add_argument("--archd", type=int, default=0,
+                    help="number of top layers to attach the ArchD (Pearl "
+                         "Rungs 1-3) MLP residual branch to (0 = off, "
+                         "bit-identical to a run without it)")
+    ap.add_argument("--archd-hidden", type=int, default=0,
+                    help="hidden dim of each ArchD MLP block; 0 = keep "
+                         "d_model (default)")
     ap.add_argument("--n-kv-heads", type=int, default=0,
                     help="0 = pick the largest divisor of n_heads <= 4")
     ap.add_argument("--local-files-only", action="store_true")
@@ -355,7 +392,15 @@ def _main_inner():
         f"merge {args.merge} -> {out_dir / 'merged' if args.merge else '(off)'}")
     log("=" * 72)
 
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+    _is_vl = "vl" in str(args.model).lower() or "vision" in str(args.model).lower()
+    if _is_vl:
+        from transformers import AutoModelForImageTextToText, AutoProcessor
+        _ModelCls = AutoModelForImageTextToText
+        _TokCls = AutoProcessor
+    else:
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+        _ModelCls = AutoModelForCausalLM
+        _TokCls = AutoTokenizer
     from necrograft import apply_necrograft, parameter_report
 
     if not pathlib.Path(args.data).exists():
@@ -363,8 +408,8 @@ def _main_inner():
         build()
 
     log(f"[backbone] {args.model}")
-    tok = AutoTokenizer.from_pretrained(args.model,
-                                        local_files_only=args.local_files_only)
+    tok = _TokCls.from_pretrained(args.model,
+                                  local_files_only=args.local_files_only)
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
 
@@ -384,9 +429,9 @@ def _main_inner():
             load_in_4bit=True, bnb_4bit_compute_dtype=dtype,
             bnb_4bit_quant_type="nf4")
         kwargs["device_map"] = {"": 0} if torch.cuda.is_available() else "auto"
-        model = AutoModelForCausalLM.from_pretrained(args.model, **kwargs)
+        model = _ModelCls.from_pretrained(args.model, **kwargs)
     else:
-        model = AutoModelForCausalLM.from_pretrained(
+        model = _ModelCls.from_pretrained(
             args.model, torch_dtype=dtype, **kwargs).to(device)
     # The first layers are frozen, so checkpointing needs inputs that carry a
     # graph or it has nothing to recompute from.
@@ -420,6 +465,65 @@ def _main_inner():
             memory_window=args.memory_window or None)
         log(f"[complex-graft] {len(adapters)} layers · {n_heads} heads / "
             f"{kv} kv heads · complex GQA + Elbàlor neuron")
+
+    # Phantom Gate: a residual complex delta-rule memory, one fast state per
+    # layer. It is NOT the complex graft and NOT the diary -- it reads and
+    # writes its own (rank, rank) complex state. The readout starts small, so
+    # the branch is near-invisible at step 0 but still gets a gradient.
+    phantom = []
+    # Imported up front and given a no-op fallback, because the training loop
+    # calls reset_phantom_gate() on every step whether or not the graft is on.
+    try:
+        from .phantom_graft import (apply_phantom_gate, phantom_param_report,
+                                    reset_phantom_gate, save_phantom_gate)
+    except Exception as _exc:  # noqa: BLE001 - phantom-gate may be missing
+        apply_phantom_gate = None
+        reset_phantom_gate = lambda _branches: None  # noqa: E731
+        if args.phantom_gate:
+            log(f"[phantom-gate] WARNING phantom_gate module unavailable "
+                f"({type(_exc).__name__}: {_exc})")
+    if args.phantom_gate and apply_phantom_gate is not None:
+        try:
+            phantom = apply_phantom_gate(
+                model, num_upper_layers=args.phantom_gate,
+                rank=args.phantom_rank,
+                n_bands=args.phantom_bands)
+            log(f"[phantom-gate] {phantom_param_report(phantom)} "
+                f"· rank {args.phantom_rank} · bands {args.phantom_bands}")
+        except Exception as exc:  # noqa: BLE001 - never silent, never fatal
+            phantom = []
+            log(f"[phantom-gate] WARNING attach failed "
+                f"({type(exc).__name__}: {exc}); continuing WITHOUT it. "
+                f"Install phantom-gate to enable it.")
+            for ln in traceback.format_exc().splitlines():
+                log("    " + ln)
+
+    # ArchD (Pearl Rungs 1-3) residual MLP branch, from elbalor-neuron (pip).
+    # Additive on top N layers, zero-ish init, trained as its own parameters.
+    archd = []
+    try:
+        from elbalor import (apply_archd_mlp_branch, archd_param_report,
+                             save_archd_branch)
+    except Exception as _exc:  # noqa: BLE001 - elbalor may be missing
+        apply_archd_mlp_branch = None
+        if args.archd:
+            log(f"[archd] WARNING elbalor unavailable "
+                f"({type(_exc).__name__}: {_exc})")
+    if args.archd and apply_archd_mlp_branch is not None:
+        try:
+            hd = None
+            if args.archd_hidden > 0:
+                hd = (args.archd_hidden, model.config.hidden_size)
+            archd = apply_archd_mlp_branch(
+                model, num_upper_layers=args.archd,
+                hidden_dims=hd)
+            log(f"[archd] {archd_param_report(archd)}")
+        except Exception as exc:  # noqa: BLE001 - never silent, never fatal
+            archd = []
+            log(f"[archd] WARNING attach failed "
+                f"({type(exc).__name__}: {exc}); continuing WITHOUT it.")
+            for ln in traceback.format_exc().splitlines():
+                log("    " + ln)
 
     # Eternal KV: one persistent diary per grafted layer, attached to the
     # layer itself so train, eval and HFBrain inference all read and commit
@@ -482,6 +586,13 @@ def _main_inner():
     assert stats["trainable"] > 0, "nothing is trainable — graft failed"
 
     params = [p for p in model.parameters() if p.requires_grad]
+    # The Phantom Gate branches are not children of `model`, so their
+    # parameters do not appear in model.parameters(). Add them by hand or they
+    # never train.
+    for branch in phantom:
+        params.extend(p for p in branch.parameters() if p.requires_grad)
+    for branch in archd:
+        params.extend(p for p in branch.parameters() if p.requires_grad)
     opt = torch.optim.AdamW(params, lr=args.lr, weight_decay=0.0)
     pairs = load_pairs(args.data, tok)
     for extra in args.extra_data:
@@ -508,10 +619,7 @@ def _main_inner():
     with torch.no_grad():
         probe = collate((val_rows or rows)[:2], tok.pad_token_id)
         probe = [t.to(device) for t in probe]
-        logits = model(input_ids=probe[0], attention_mask=probe[2]).logits
-        before = F.cross_entropy(
-            logits[:, :-1].reshape(-1, logits.size(-1)),
-            probe[1][:, 1:].reshape(-1),             ignore_index=-100).item()
+        before = float(_supervised_loss(model, probe[0], probe[1], probe[2]))
     log(f"[eval] loss before training {before:.4f}")
     _diary_commit(adapters, True)
 
@@ -522,6 +630,8 @@ def _main_inner():
     best_val, best_epoch = None, 0
     best_payload = None          # kept in memory so the merge folds BEST epoch
     best_complex = None
+    best_phantom = None
+    best_archd = None
     step_budget = args.max_steps or float("inf")
     step_count = 0
     for epoch in range(args.epochs):
@@ -533,10 +643,9 @@ def _main_inner():
             chunk = [train_rows[j] for j in perm[i:i + args.batch]]
             ids, labels, mask = collate(chunk, tok.pad_token_id)
             ids, labels, mask = ids.to(device), labels.to(device), mask.to(device)
-            logits = model(input_ids=ids, attention_mask=mask).logits
-            loss = F.cross_entropy(logits[:, :-1].reshape(-1, logits.size(-1)),
-                                   labels[:, 1:].reshape(-1),
-                                   ignore_index=-100)
+            # A carried fast state would leak the previous batch into this one.
+            reset_phantom_gate(phantom)
+            loss = _supervised_loss(model, ids, labels, mask)
             (loss / args.grad_accum).backward()
             if (i // args.batch + 1) % args.grad_accum == 0:
                 gnorm = float(torch.nn.utils.clip_grad_norm_(params, 1.0))
@@ -581,9 +690,19 @@ def _main_inner():
                 blob["complex_graft"] = {
                     f"layer{i}": layer.adapter.state_dict()
                     for i, layer in enumerate(adapters)}
+            if phantom:
+                blob["phantom_gate"] = {
+                    f"branch{i}": b.state_dict()
+                    for i, b in enumerate(phantom)}
+            if archd:
+                blob["archd"] = {
+                    f"branch{i}": b.state_dict()
+                    for i, b in enumerate(archd)}
             torch.save(blob, out_best)
             best_payload = payload
             best_complex = blob.get("complex_graft")
+            best_phantom = blob.get("phantom_gate")
+            best_archd = blob.get("archd")
             log(f"[best] epoch {epoch+1} · val {val:.4f} -> {out_best}")
 
         # In-run SNN training: few self-supervised steps per epoch, its own
@@ -619,6 +738,16 @@ def _main_inner():
                     key = f"layer{i}"
                     if key in best_complex:
                         layer.adapter.load_state_dict(best_complex[key])
+            if phantom and best_phantom:
+                for i, branch in enumerate(phantom):
+                    key = f"branch{i}"
+                    if key in best_phantom:
+                        branch.load_state_dict(best_phantom[key])
+            if archd and best_archd:
+                for i, branch in enumerate(archd):
+                    key = f"branch{i}"
+                    if key in best_archd:
+                        branch.load_state_dict(best_archd[key])
         log(f"[best] restored epoch {best_epoch} (val {best_val:.4f}) into "
             f"the live model before merge: {restored} tensors")
     else:
@@ -629,10 +758,7 @@ def _main_inner():
     with torch.no_grad():
         probe = collate((val_rows or rows)[:2], tok.pad_token_id)
         probe = [t.to(device) for t in probe]
-        logits = model(input_ids=probe[0], attention_mask=probe[2]).logits
-        after = F.cross_entropy(
-            logits[:, :-1].reshape(-1, logits.size(-1)),
-            probe[1][:, 1:].reshape(-1),             ignore_index=-100).item()
+        after = float(_supervised_loss(model, probe[0], probe[1], probe[2]))
     _diary_commit(adapters, True)
     log(f"[eval] loss after training {after:.4f}  (delta {after-before:+.4f})")
 
@@ -681,6 +807,15 @@ def _main_inner():
                         "count": len(adapters)}
         torch.save(complex_blob, out / "complex_graft.pt")
         log(f"[save] complex adapters -> {out/'complex_graft.pt'}")
+    if phantom:
+        path = save_phantom_gate(phantom, out)
+        log(f"[save] phantom gate -> {path}")
+    if archd:
+        try:
+            path = save_archd_branch(archd, out)
+            log(f"[save] archd branch -> {path}")
+        except Exception as exc:  # noqa: BLE001
+            log(f"[save] WARNING archd save failed ({type(exc).__name__}: {exc})")
     born_blob = None
     if born is not None:
         born_blob = {"down": born.down.state_dict(),
@@ -747,7 +882,7 @@ def _main_inner():
             unwrap_born_head(model)
             log("[born-head] saved inside merged/; a log readout has no linear fold")
 
-        model = model.to(torch.bfloat16)
+        model = model.to(dtype)
         model.save_pretrained(merged_dir, safe_serialization=True,
                               max_shard_size="300MB")
         tok.save_pretrained(merged_dir)
@@ -757,6 +892,15 @@ def _main_inner():
         # re-attaches them from this same folder on load.
         if complex_blob is not None:
             torch.save(complex_blob, merged_dir / "complex_graft.pt")
+        if phantom:
+            path = save_phantom_gate(phantom, merged_dir)
+            log(f"[save] phantom gate -> {path}")
+        if archd:
+            try:
+                path = save_archd_branch(archd, merged_dir)
+                log(f"[save] archd branch -> {path}")
+            except Exception as exc:  # noqa: BLE001
+                log(f"[save] WARNING archd save failed ({type(exc).__name__}: {exc})")
         if born_blob is not None:
             torch.save(born_blob, merged_dir / "born_head.pt")
         if diaries:
@@ -804,6 +948,13 @@ def _main_inner():
         metrics["quantized_dir"] = None
         if args.quantize:
             try:
+                # The 4B model still holds GPU memory here. On a 16 GB card
+                # quantize hit CUDA OOM and merged-quant/ was never written.
+                # merged/ is saved, so release the training copy first.
+                del model
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
                 from .quantize import quantize_folder
                 qdir = out / "merged-quant"
                 qinfo = quantize_folder(str(merged_dir), str(qdir), bits=4)

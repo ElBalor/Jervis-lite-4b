@@ -30,10 +30,15 @@ SMOKE_TURNS = [
 
 
 def _turn(brain, history, question):
-    reply = brain.answer(question, history=history)
+    if hasattr(brain, "answer_detailed"):
+        reply, thinking = brain.answer_detailed(question, history=history)
+    else:
+        reply, thinking = brain.answer(question, history=history), ""
     history.append({"role": "user", "content": question})
     history.append({"role": "assistant", "content": reply})
     print(f"you:    {question}", flush=True)
+    if thinking:
+        print(f"thinking: {thinking}", flush=True)
     print(f"jervis: {reply}", flush=True)
     return reply
 
@@ -80,9 +85,14 @@ def main(argv=None):
                 break
             if not question:
                 continue
-            reply = brain.answer(question, history=history)
+            if hasattr(brain, "answer_detailed"):
+                reply, thinking = brain.answer_detailed(question, history=history)
+            else:
+                reply, thinking = brain.answer(question, history=history), ""
             history.append({"role": "user", "content": question})
             history.append({"role": "assistant", "content": reply})
+            if thinking:
+                print(f"thinking: {thinking}", flush=True)
             print(f"jervis: {reply}", flush=True)
     except KeyboardInterrupt:
         print()

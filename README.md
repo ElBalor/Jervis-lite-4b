@@ -2,9 +2,14 @@
 
 **Flagship conversational model · S.T.A.R.L.A.B xAI**
 
-Created by **Elbàlor**, The Digital Necromancer.
+Created by **Elbàlor** (Heylel Yaka), The Digital Necromancer.
 Four billion parameters. Complex attention. Memory addressed by tag.
 It sees continuously and it talks back.
+
+**Advanced, future-facing architecture.** Read the full breakdown:
+[`ARCHITECTURE.md`](ARCHITECTURE.md) — each part of the machine, what it
+does, why it matters, and every package that installs it. One pip command
+below; nothing is set by hand and nothing comes from a sibling folder.
 
 **Standing spec (must-have):** [`ARCHITECTURE_SPEC.md`](ARCHITECTURE_SPEC.md)
 — the non-negotiable Elbàlor stack specification. Exactly four PyPI
@@ -64,7 +69,7 @@ Anyone receiving the folder (they do NOT need this repo):
 
 ```bash
 cd jervis-lite-4b-4bit
-pip install -r requirements.txt   # one time: the four libs from PyPI
+pip install -r requirements.txt   # one time: every library from PyPI (see ARCHITECTURE.md)
 python run.py                      # talk to it -- fully offline from here
 ```
 
@@ -184,27 +189,16 @@ cache is the named next step, not a claim made here.
 
 ---
 
-## The 100 pairs
+## The data
 
-`data/jervis_sft.jsonl` — 100 pairs, 10 categories, mean answer 28.8 words:
-
-| category | n | what it teaches |
-|---|---|---|
-| identity | 12 | name, creator, company, 4B, flagship |
-| architecture | 14 | QSA, Eternal-RoPE, complex RMS, self-knowledge |
-| neuron | 8 | Elbàlor neuron, ALS, rungs, spiking |
-| graft_merge | 10 | NecroGraft, NecroMerge, 100-pair rationale |
-| capability | 12 | what it can and cannot do |
-| business | 12 | STARLAB, NITDA, deployment, privacy |
-| technical | 12 | the actual math |
-| voice | 8 | how to talk to it, interruptions, mishearing |
-| guardrails | 8 | refusals, provenance, no base-model talk |
-| personality | 4 | register, laughter, goodbye |
-
-Rebuild any time: `python -m jervis.dataset`.
+`data/jervis_sft.jsonl` — 354 rows, one system prompt (15 identity rows,
+14 thinking rows among them). Core pairs live in `jervis/dataset.py`
+(117 pairs, incl. the plain-question think-first examples); rebuild the
+shipped files with `python scripts/add_thinking.py` and
+`python scripts/make_sft_0p5b.py`.
 
 Small on purpose. A persona trained on thousands of rows starts reciting; a
-hundred deliberate pairs keeps a voice that can still think.
+few hundred deliberate rows keeps a voice that can still think.
 
 ---
 
@@ -218,13 +212,39 @@ merges mandatorily, persists the Eternal KV diary + sensory SNN inside
 `merged/`, then reloads and proves multi-turn chat in the same process.
 
 ```bash
-pip install necrograft mirror-dimension qsa-attention elbalor-neuron
+pip install "transformers>=4.44,<5" torch numpy pillow safetensors \
+  "qsa-attention>=0.3.7" "elbalor-neuron>=0.2.6" "mirror-dimension>=0.3.3" \
+  "necrograft>=0.2.4" "phantom-gate>=1.1.0"
 python -m jervis.train \
   --model Qwen/Qwen3-4B-Instruct-2507 \
   --expansion-dim 128 --variant learned --complex-graft 4 \
   --epochs 4 --lr 2e-4 --merge --snn --out runs/jervis-4b
 python -m jervis.chat --model runs/jervis-4b/merged
 ```
+
+### Phantom Gate memory (`--phantom-gate`)
+
+Phantom Gate is a complex delta-rule memory whose forget step is a rotation
+(`|R| = 1`), not a decay. `--phantom-gate N` adds one memory branch to each of
+the top N layers. It is additive, it starts near-invisible, and the file
+`phantom_gate.pt` travels inside `merged/`, so `jervis.chat` and `jervis.server`
+re-attach it on load. Zero means off, and a run without the flag is unchanged.
+
+```bash
+pip install phantom-gate
+python -m jervis.train --model Qwen/Qwen3-4B-Instruct-2507 \
+  --phantom-gate 4 --phantom-rank 16 --phantom-bands 3 \
+  --complex-graft 4 --eternal-kv 65536 --merge --out runs/jervis-4b
+```
+
+The branch defaults to the hybrid split from `phantom-gate` 1.1.0: 2 decay
+bands for local syntax + 1 unitary rotation band (`alpha = 1`, slow clock) for
+long memory, plus reversible read (`read_weight=True`). In the `phantom-gate`
+repo the hybrid beats decay on next-token loss at 256-byte rows: val `2.0850`
+vs `2.2304` (300 steps, seed 0, exact log, same stack). At 64-byte rows decay
+still leads by `0.025`. One seed only; confirm on the Jervis run itself. Check
+`--phantom-gate 0` against `--phantom-gate 4` on the same seed before claiming
+a win on this corpus. See `tests/smoke_phantom_train.py`.
 
 Keep `transformers>=4.44,<5` when installing (notebooks pin it; PyPI's 5.x
 line breaks the training path). Train in bf16, not 4-bit: the graft copies
@@ -239,7 +259,7 @@ Output: `runs/jervis-4b/merged/` — load it once and talk:
 python -m jervis.server --backend hf --model runs/jervis-graft/merged
 ```
 
-Sanitizer still runs on the 4B path: a 100-pair fine-tune teaches the identity,
+Sanitizer still runs on the 4B path: a fine-tune teaches the identity,
 it does not guarantee it under pressure.
 
 ---
@@ -272,14 +292,13 @@ from the live sensor, not from the identity set.
 ## Tests
 
 ```bash
-python scripts/selftest_arch.py   # 18/18 architecture checks
-python -m pytest tests/ -q        # 18 passed
+python -m pytest tests/ -q        # 38 passed
 ```
 
-Covers: identity and provenance sanitizer, 100-pair dataset shape and word
-count, no Qwen leaks in any answer, refusal paths, neuron rungs 1/2/3 and
+Covers: identity and provenance sanitizer, dataset shape and thinking rows,
+no Qwen leaks in any answer, refusal paths, neuron rungs 1/2/3 and
 training, eyes measuring motion and refusing to invent, speakable text and
-chunking, health/chat/page over real HTTP.
+chunking, health/chat/thinking over real HTTP.
 
 ---
 
@@ -288,7 +307,7 @@ chunking, health/chat/page over real HTTP.
 **Verified locally (this machine):**
 
 - Library suites: necrograft 10/10 (incl. bf16 merge regression G7), qsa 43/43
-  (memory=None path unchanged), plus elbalor/mirror suites via `check_stack.py`.
+  (memory=None path unchanged), plus elbalor/mirror suites via the package suites.
 - A tiny end-to-end smoke: random-init tiny Qwen2 trained through `jervis.train`
   with `--complex-graft 1 --born-head --merge` — best epoch restored, 14 modules
   folded into ONE weight set, Eternal KV diary persisted (729 entries), SNN
@@ -298,8 +317,7 @@ chunking, health/chat/page over real HTTP.
 
 **Not verified here:** GPU/bf16 merge on real hardware (local CUDA faults;
 bf16-CPU is the proxy, the first Colab run is the real proof), the 4B model
-anywhere, and live Chrome voice. `scripts/selftest_arch.py` → 18/18 and the
-earlier 0.5B CPU measurements in git history remain as recorded.
+anywhere, and live Chrome voice. Earlier 0.5B CPU measurements stay in git history.
 
 ---
 

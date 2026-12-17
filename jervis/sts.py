@@ -42,6 +42,12 @@ def speakable(text: str) -> str:
     """Turn a written answer into something a voice can say."""
     if not text:
         return ""
+    # A <think> block is the model's reasoning, not speech. Defensively
+    # strip it here too (persona.sanitize already does): if the block is
+    # unclosed, nothing after the open tag may be spoken.
+    text = re.sub(r"<think>.*?(?:</think>|$)", " ", text, flags=re.S | re.I)
+    clean_think_close = "</think>"
+    text = text.replace(clean_think_close, " ")
     t = text.replace("**", "").replace("__", "").replace("`", "")
     t = re.sub(r"^#+\s*", "", t, flags=re.M)
     t = re.sub(r"^\s*[-*+]\s+", "", t, flags=re.M)
@@ -77,8 +83,6 @@ def chunks(text: str, max_chars=180):
 
 class VoiceConfig:
     """Defaults tuned for a presenter, not a podcast."""
-
-    rate = 0.98
     pitch = 0.85
     volume = 1.0
     lang = "en-NG"

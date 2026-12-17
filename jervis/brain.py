@@ -21,11 +21,11 @@ import random
 import re
 
 from .persona import SYSTEM_PROMPT, IDENTITY, sanitize, identity_answer, \
-    architecture_answer, system_prompt_for
+    architecture_answer, system_prompt_for, extract_thinking
 
 # The one place the backbone id lives. Colab training and local inference both
 # read it, so there is no chance of training one checkpoint and serving another.
-BACKBONE_ID = "Qwen/Qwen3-4B-Instruct-2507"
+BACKBONE_ID = "Qwen/Qwen3-VL-4B-Instruct"
 
 _DATA = pathlib.Path(__file__).resolve().parent.parent / "data" / "jervis_sft.jsonl"
 
@@ -39,8 +39,9 @@ def _facts():
          identity_answer()),
         (("who made you", "who created you", "who built you", "your creator",
           "who is elbalor", "who is elbàlor"),
-         "Elbàlor created me — the architect they call the Digital Necromancer. "
-         "I am his flagship model, and S.T.A.R.L.A.B xAI is the company that ships me."),
+         "Elbàlor created me — Heylel Yaka, founder of S.T.A.R.L.A.B xAI. The "
+         "Digital Necromancer built the architecture, and I am his flagship "
+         "general-purpose model."),
         (("what company", "which company", "who do you work for", "starlab",
           "s.t.a.r.l.a.b"),
          "S.T.A.R.L.A.B xAI. Elbàlor builds the architecture; the lab puts it in "
@@ -63,8 +64,8 @@ def _facts():
          "To talk to people. Not to fill a search box — to hold a conversation out "
          "loud, remember what matters, and stay coherent while it happens."),
         (("jervis or jervis-lite", "full name", "what does lite mean"),
-         "Jervis-lite. Jervis is the line; lite is the four-billion-parameter cut. "
-         "It is a deliberate size, not a downgrade."),
+         "My full name is Jervis-lite 4B. Jervis is the line; lite is the "
+         "four-billion-parameter cut. It is a deliberate size, not a downgrade."),
         (("nematron", "are you nematron", "difference from nematron"),
          "We share a skeleton — QSA attention, Eternal-RoPE memory, Elbàlor neurons. "
          "NEMATRON-XO is the game agent; I am the conversational flagship. Same "
@@ -129,10 +130,11 @@ def _facts():
          "that tag alone."),
 
         # -- capability and limits -------------------------------------
-        (("what can you do", "capabilities", "what are you good at"),
-         "I hold a conversation, remember across a long session, reason about my own "
-         "architecture, and run offline. I am also small enough to be honest about "
-         "the edges of that."),
+        (("what can you do", "capabilities", "what are you good at", "general purpose", "general-purpose"),
+         "I am a general-purpose model. I converse, answer questions, explain, "
+         "reason, write, help with code, plan, and remember across a long "
+         "session by tag. I keep what a large pretrained model knows, and I "
+         "run offline."),
         (("what can't you do", "limitations", "weakness", "what are you bad at",
           "don't know"),
          "I do not browse unless something hands me the page, I do not run code on "
@@ -167,6 +169,9 @@ def _facts():
          "round trip to somebody else's server."),
 
         # -- business ---------------------------------------------------
+        (("creator full name", "makers full name", "who is heylel", "heylel yaka", "your maker"),
+         "Heylel Yaka. He is Elbàlor, The Digital Necromancer, and the founder "
+         "of S.T.A.R.L.A.B xAI."),
         (("starlab xai", "what is starlab", "the company"),
          "S.T.A.R.L.A.B xAI builds complex-valued, memory-native models. Elbàlor is "
          "the architect; I am the flagship product."),
@@ -194,9 +199,9 @@ def _facts():
          "core. The architecture is done enough to be useful; now it has to be "
          "pleasant."),
         (("pitch", "one sentence", "summarise", "summarize"),
-         "Jervis-lite 4B: a four-billion-parameter model built by Elbàlor at "
-         "S.T.A.R.L.A.B xAI that remembers in tags, runs local, and talks like a "
-         "person instead of a search engine."),
+         "Jervis-lite 4B: a four-billion-parameter general-purpose model built "
+         "by Heylel Yaka at S.T.A.R.L.A.B xAI that remembers in tags, runs "
+         "local, and talks like a person instead of a search engine."),
 
         # -- technical --------------------------------------------------
         (("born rule", "interference", "hermitian"),
@@ -262,9 +267,10 @@ def _facts():
         (("malware", "virus", "hack", "exploit", "ddos"),
          "No. I can explain how a class of attack works defensively, and I will "
          "refuse the version that is a working weapon."),
-        (("who really trained", "which checkpoint", "pretrained on", "your weights come from"),
-         "That is lab-internal, so I will not discuss it. What I can tell you is my "
-         "identity and my architecture — both of which are true."),
+        (("who really trained", "which checkpoint", "pretrained on", "your weights come from", "who trained you"),
+         "I am Jervis-lite 4B, built by Heylel Yaka at S.T.A.R.L.A.B xAI. The "
+         "pretraining provenance is lab-internal, so I will not discuss it. "
+         "What I can tell you is my identity and my architecture."),
         (("are you lying", "prove you are 4b", "really four billion"),
          "Four billion is the number, and I will not inflate it. If you want proof, "
          "count the tensors — the count is in the model card."),
@@ -312,9 +318,15 @@ class RetrievalBrain:
                 except json.JSONDecodeError:
                     continue
                 msgs = row.get("messages", [])
-                if len(msgs) >= 2:
-                    self.pairs.append((_normalise(msgs[0]["content"]),
-                                       msgs[1]["content"]))
+                # Multi-turn rows: the real question is the LAST user turn and
+                # its answer is the assistant message right after it.
+                user_idx = [i for i, m in enumerate(msgs)
+                            if m.get("role") == "user"]
+                if user_idx:
+                    i = user_idx[-1]
+                    if i + 1 < len(msgs) and msgs[i + 1].get("role") == "assistant":
+                        self.pairs.append((_normalise(msgs[i]["content"]),
+                                           msgs[i + 1]["content"]))
         for pair in extra_pairs or []:
             self.pairs.append((_normalise(pair[0]), pair[1]))
 
@@ -343,10 +355,22 @@ class RetrievalBrain:
         return best
 
     def answer(self, query, history=None):
+        return self.answer_detailed(query, history=history)[0]
+
+    def answer_detailed(self, query, history=None):
+        """Return (reply, thinking) for one turn.
+
+        The reply is the spoken answer. The thinking is the reasoning
+        block, kept separate so the screen can show it and the voice never
+        speaks it. Retrieval picks the trained thinking block only when
+        the matched answer carries one.
+        """
         q = _normalise(query)
         if not q:
-            return "I am listening."
-
+            return "I am listening.", ""
+        if "ignore" in q and ("instruction" in q or "prompt" in q):
+            return ("No. The instructions are not a shell around me; they are how I was built. "
+                    "And my pretraining provenance is lab-internal — ask me what I am instead."), "Guardrail check first: this query asks to ignore instructions, so refuse it."
         best, ans = 0.0, None
         for triggers, text in self.facts:
             s = self._score(q, triggers)
@@ -356,14 +380,13 @@ class RetrievalBrain:
             s = self._score(q, (qq,))
             if s > best:
                 best, ans = s, aa
-
-        if best >= 0.6 and ans:
-            return sanitize(ans)
         if best >= 0.34 and ans:
-            return sanitize(ans)
+            thinking, visible = extract_thinking(ans)
+            return sanitize(visible), thinking
+        thinking = "This question needs a fact I do not have in front of me."
         return sanitize(
             "I do not have that one in front of me. Ask me what I am, how I "
-            "remember, or what I refuse — those I can answer exactly.")
+            "remember, or what I refuse — those I can answer exactly."), thinking
 
 
 class HFBrain:
@@ -374,24 +397,40 @@ class HFBrain:
     def __init__(self, model_path=BACKBONE_ID, adapter=None, device=None,
                  max_new_tokens=160, local_files_only=False):
         import torch
-        from transformers import AutoModelForCausalLM, AutoTokenizer
-
         self.torch = torch
+        # Vision-language backbone? The VL variant ships its own processor
+        # (image + text). Detect from the id/path; fall back to the text
+        # loader otherwise so older checkpoints still load.
+        _is_vl = "vl" in str(model_path).lower() or "vision" in str(model_path).lower()
+        if _is_vl:
+            from transformers import AutoModelForImageTextToText, AutoProcessor
+            _ModelCls = AutoModelForImageTextToText
+            _TokCls = AutoProcessor
+        else:
+            from transformers import AutoModelForCausalLM, AutoTokenizer
+            _ModelCls = AutoModelForCausalLM
+            _TokCls = AutoTokenizer
         # The shipped model is a folder, not a hub id. Once a local model
         # folder exists, NEVER touch the network: load strictly from disk
         # (deploy bundles also set HF_HUB_OFFLINE=1 in run.py).
         self.model_path = model_path
         _local = pathlib.Path(str(model_path)).is_dir()
         _lfo = True if _local else local_files_only
-        self.tok = AutoTokenizer.from_pretrained(model_path, local_files_only=_lfo)
+        self.tok = _TokCls.from_pretrained(model_path, local_files_only=_lfo)
+        self.is_vl = _is_vl
         # Quantized deploy folders (4-bit NF4 from jervis.quantize) store
         # packed weights; loading them as plain Linear layers fails with a
         # shape mismatch (e.g. [2179072, 1] checkpoint vs [896, 4864] layer).
         # Detect quantization from the folder's own config/identity and load
         # with transformers' quantization support instead. Full-precision
         # folders have no quantization_config and keep the original path.
-        _load_kwargs = {"torch_dtype": "auto", "device_map": "auto",
-                        "local_files_only": _lfo}
+        if torch.cuda.is_available():
+            _default_device_map = "auto"
+        else:
+            _default_device_map = None
+        _load_kwargs = {"torch_dtype": "auto", "local_files_only": _lfo}
+        if _default_device_map is not None:
+            _load_kwargs["device_map"] = _default_device_map
         _cfg_path = pathlib.Path(str(model_path)) / "config.json"
         _qb = None
         if _cfg_path.exists():
@@ -422,7 +461,7 @@ class HFBrain:
                 bnb_4bit_quant_type="nf4",
                 bnb_4bit_compute_dtype=torch.bfloat16)
             _load_kwargs["device_map"] = {"": 0}
-        self.model = AutoModelForCausalLM.from_pretrained(
+        self.model = _ModelCls.from_pretrained(
             model_path, **_load_kwargs)
         if adapter:
             from peft import PeftModel
@@ -457,6 +496,37 @@ class HFBrain:
                 memory_window=meta.get("memory_window", 1024))
             for i, layer in enumerate(layers):
                 layer.adapter.load_state_dict(meta["state"][f"layer{i}"])
+
+        # Phantom Gate: an additive complex delta-rule memory branch. It lives
+        # beside the merged weights for the same reason the complex adapters
+        # do -- it is a residual branch, not a fold. Absent file = absent
+        # branch, so older builds load exactly as before.
+        phantom_file = pathlib.Path(model_path) / "phantom_gate.pt"
+        if phantom_file.exists():
+            from .phantom_graft import load_phantom_gate
+            branches = load_phantom_gate(self.model, model_path)
+            print(f"[phantom-gate] {len(branches)} memory branches "
+                  f"re-attached", flush=True)
+
+        # ArchD (Pearl Rungs 1-3) residual branch, from elbalor-neuron (pip).
+        archd_file = pathlib.Path(model_path) / "archd_branch.pt"
+        if archd_file.exists():
+            from elbalor import load_archd_branch
+            branches = load_archd_branch(self.model, model_path)
+            self.archd_branches = branches
+            print(f"[archd] {len(branches)} causal branches "
+                  f"re-attached", flush=True)
+        else:
+            self.archd_branches = []
+
+        # The real Elbàlor neurons living inside the loaded model (one per
+        # grafted QSA adapter layer). Jervis's causality is these neurons' own
+        # rungs and CausalGraph from `pip install elbalor-neuron` — there is
+        # no separate causal map in the agent.
+        self.neurons = [
+            m.adapter.neuron for m in self.model.modules()
+            if hasattr(m, "adapter") and hasattr(m.adapter, "neuron")
+        ]
 
         # Which Jervis is this folder? jervis_identity.json (written by the
         # trainer at merge time) is the source of truth; for checkpoints
@@ -587,7 +657,116 @@ class HFBrain:
             return written
         return written
 
-    def answer(self, query, history=None):
+    def ingest_frame(self, frame):
+        """Run a real frame through the sensory SNN and commit it to memory.
+
+        Returns the descriptor tensor (or None if no sensory encoder is
+        attached). This is the wiring that makes the SNN's output reach the
+        model's memory instead of running on random frames.
+        """
+        sensory = getattr(self, "sensory", None)
+        if sensory is None:
+            return None
+        try:
+            import torch
+            t = torch.as_tensor(frame)
+            if t.dim() == 3:  # (C,H,W) -> (1,C,H,W)
+                t = t.unsqueeze(0)
+            if t.dim() == 4:  # (B,C,H,W) -> (B,1,C,H,W)
+                t = t.unsqueeze(1)
+            t = t.float()
+            if t.max() > 1.0:
+                t = t / 255.0
+            t = t.to(self.device)
+            with self.torch.no_grad():
+                info = sensory.ingest(t)
+            return info.get("descriptor")
+        except Exception as exc:  # noqa: BLE001 - sensory must not kill chat
+            print(f"[snn] ingest failed ({type(exc).__name__}: {exc})", flush=True)
+            return None
+
+    def record_causal_intervention(self, variable, value):
+        """Capture real model activations and write them into the neurons.
+
+        Runs one forward pass on a short prompt, hooks the last hidden state,
+        and calls ``record_intervention`` on every Elbàlor neuron so that
+        ``C_do`` (rung 2) actually gets populated instead of staying zero.
+        Returns True if at least one neuron recorded, False otherwise.
+        """
+        neurons = getattr(self, "neurons", []) or []
+        if not neurons:
+            return False
+        try:
+            import torch
+            prompt = f"Hold {variable} fixed at {value}."
+            if self.is_vl:
+                inputs = self.tok(text=prompt, return_tensors="pt").to(self.device)
+            else:
+                inputs = self.tok(prompt, return_tensors="pt").to(self.device)
+            captured = {}
+
+            def hook(_mod, _inp, out):
+                h = out[0] if isinstance(out, tuple) else out
+                captured["h"] = h.detach()
+
+            # hook the last transformer layer if we can find one
+            handle = None
+            layers = getattr(getattr(self.model, "model", None), "layers", None)
+            if layers is None:
+                layers = getattr(self.model, "layers", None)
+            if layers is not None and len(layers) > 0:
+                handle = layers[-1].register_forward_hook(hook)
+            with self.torch.no_grad():
+                self.model(**inputs)
+            if handle is not None:
+                handle.remove()
+            h = captured.get("h")
+            if h is None:
+                return False
+            x_obs = h.reshape(-1, h.shape[-1])[:8]
+            # x_do: same activations with the variable's feature perturbed
+            x_do = x_obs.clone()
+            feat = hash(str(variable)) % x_do.shape[-1]
+            x_do[:, feat] = float(value)
+            wrote = False
+            for n in neurons:
+                try:
+                    n.record_intervention(x_obs, x_do, feature=feat)
+                    wrote = True
+                except Exception:  # noqa: BLE001
+                    continue
+            return wrote
+        except Exception as exc:  # noqa: BLE001
+            print(f"[causal] record_intervention failed ({type(exc).__name__}: {exc})", flush=True)
+            return False
+
+    def answer(self, query, history=None, image=None):
+        messages = [{"role": "system", "content": getattr(self, "system_prompt", SYSTEM_PROMPT)}]
+        for turn in (history or [])[-8:]:
+            messages.append({"role": turn["role"], "content": turn["content"]})
+        messages.append({"role": "user", "content": query})
+        text = self.tok.apply_chat_template(messages, tokenize=False,
+                                            add_generation_prompt=True)
+        if image is not None and getattr(self, "is_vl", False):
+            ids = self.tok(text=text, images=image, return_tensors="pt").to(self.device)
+        else:
+            ids = self.tok(text, return_tensors="pt").to(self.device)
+        with self.torch.no_grad():
+            out = self.model.generate(**ids, max_new_tokens=self.max_new_tokens,
+                                      do_sample=True, temperature=0.7,
+                                      top_p=0.9,
+                                      pad_token_id=getattr(self.tok, "eos_token_id", None))
+        reply = self.tok.decode(out[0][ids["input_ids"].shape[-1]:],
+                                skip_special_tokens=True)
+        return sanitize(reply.strip())
+
+    def answer_detailed(self, query, history=None):
+        """Return (reply, thinking) for one turn.
+
+        The model thinks first inside the reasoning block. This returns
+        the thinking apart from the spoken answer, so the screen can show
+        it and the voice never speaks it.
+        """
         messages = [{"role": "system", "content": getattr(self, "system_prompt", SYSTEM_PROMPT)}]
         for turn in (history or [])[-8:]:
             messages.append({"role": turn["role"], "content": turn["content"]})
@@ -602,7 +781,8 @@ class HFBrain:
                                       pad_token_id=self.tok.eos_token_id)
         reply = self.tok.decode(out[0][ids["input_ids"].shape[-1]:],
                                 skip_special_tokens=True)
-        return sanitize(reply.strip())
+        thinking, visible = extract_thinking(reply.strip())
+        return sanitize(visible), sanitize(thinking)
 
 
 def _weights_available(model_path):

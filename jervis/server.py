@@ -5,7 +5,7 @@
 Endpoints:
     GET  /                the speech-to-speech page
     GET  /api/health      backend, identity, tts situation
-    POST /api/chat        {"text": "...", "history": [...]} -> {"reply": ...}
+    POST /api/chat        {"text": "...", "history": [...]} -> {"reply": ..., "thinking": ...}
     POST /api/say         {"text": "..."} -> per-sentence speech chunks
     GET  /api/voice       current voice defaults
     POST /api/tts         (optional) natural neural voice when edge-tts exists
@@ -100,6 +100,9 @@ class Handler(BaseHTTPRequestHandler):
 
             # Sight-related questions are answered from the live sensor, not
             # from the identity set — that keeps the claim honest.
+            # Thinking is returned apart from the reply. The page may show
+            # it on screen. The voice must never speak it.
+            thinking = ""
             low = text.lower()
             if eyes is not None and any(k in low for k in
                                         ("earlier", "before", "previously",
@@ -117,6 +120,8 @@ class Handler(BaseHTTPRequestHandler):
                 reply = result["reply"]
                 with _LOCK:
                     _STATE["last_trace"] = result["trace"]
+            elif hasattr(brain, "answer_detailed"):
+                reply, thinking = brain.answer_detailed(text, history=history)
             else:
                 reply = brain.answer(text, history=history)
             with _LOCK:
@@ -131,7 +136,8 @@ class Handler(BaseHTTPRequestHandler):
             save_eternal = getattr(brain, "save_eternal", None)
             if save_eternal is not None:
                 save_eternal()
-            return self._send(200, {"reply": reply, "backend": _STATE["desc"],
+            return self._send(200, {"reply": reply, "thinking": thinking,
+                                    "backend": _STATE["desc"],
                                     "trace": _STATE.get("last_trace", [])})
 
         if self.path == "/api/see":

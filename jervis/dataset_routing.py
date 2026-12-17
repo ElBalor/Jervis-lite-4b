@@ -35,6 +35,13 @@ def _think(*steps):
     return json.dumps({"action": "think", "steps": list(steps)})
 
 
+def _tagged_think(visible, *steps):
+    """Qwen native format: assistant opens empty, she emits the block."""
+    o, c = "<" + "think>", "</" + "think>"
+    nl = chr(10)
+    return o + nl + nl.join(steps) + nl + c + nl + nl + visible
+
+
 _PAIRS = [
     # ── tool: arithmetic ────────────────────────────────────────────
     ("What is 23 times 19?",
@@ -75,25 +82,28 @@ _PAIRS = [
     # ── think: reasoning ───────────────────────────────────────────
     ("If every Starlab model is complex-valued and Jervis is a Starlab model, "
      "what follows about Jervis?",
-     _think("Premise 1: every Starlab model is complex-valued.",
-            "Premise 2: Jervis is a Starlab model.",
-            "Therefore Jervis is complex-valued.")),
+     _tagged_think("Therefore Jervis is complex-valued.",
+                   "Premise 1: every Starlab model is complex-valued.",
+                   "Premise 2: Jervis is a Starlab model.")),
     ("Should we present a 4B model or wait for a larger one?",
-     _think("What does the demo need: presence and honesty, not scale.",
-            "What does 4B cost: one machine, local, no round trip.",
-            "What risk does waiting add: none of the claims get better.")),
+     _tagged_think("So present the 4B model now.",
+                   "What does the demo need: presence and honesty, not scale.",
+                   "What does 4B cost: one machine, local, no round trip.",
+                   "Waiting adds no better claim, so present it.")),
     ("Three boxes, one has the prize. Two are opened empty. Do I switch?",
-     _think("Initial chance was one in three.",
-            "An empty box being revealed is information, not luck.",
-            "Switching wins two times in three.")),
+     _tagged_think("Switch. You win two times in three.",
+                   "Initial chance was one in three.",
+                   "An empty box being revealed is information, not luck.")),
     ("Why does a tag rotation survive shuffling better than a position index?",
-     _think("A slot index lives in the storage, so moving the entry loses it.",
-            "A tag lives in the entry, so moving the entry carries it.",
-            "The rotation is invertible, so the payload is unchanged.")),
+     _tagged_think("Because the address lives in the entry, not in its slot.",
+                   "A slot index lives in the storage, so moving the entry loses it.",
+                   "A tag lives in the entry, so moving the entry carries it.",
+                   "The rotation is invertible, so the payload is unchanged.")),
     ("Compare two designs: wider layers or deeper memory. Which first?",
-     _think("Wider layers cost compute on every token.",
-            "Deeper memory costs storage and buys long recall.",
-            "For conversation, recall is the bottleneck, so memory first.")),
+     _tagged_think("Deeper memory first, for conversation.",
+                   "Wider layers cost compute on every token.",
+                   "Deeper memory costs storage and buys long recall.",
+                   "Recall is the bottleneck, so memory first.")),
     # ── reply: conversation ────────────────────────────────────────
     ("Hello, Jervis.",
      "Hello. I am Jervis-lite 4B — Elbàlor built me, S.T.A.R.L.A.B xAI ships me. "
@@ -144,11 +154,13 @@ def build(path=DATA, write=True):
 
 
 def summary():
+    o = "<" + "think>"
     return {"total": len(_PAIRS),
             "tool": sum(1 for _, a in _PAIRS if '"action": "tool"' in a),
-            "think": sum(1 for _, a in _PAIRS if '"action": "think"' in a),
+            "think": sum(1 for _, a in _PAIRS if a.startswith(o)),
             "reply_clarify_refuse": sum(
-                1 for _, a in _PAIRS if '"action"' not in a)}
+                1 for _, a in _PAIRS
+                if '"action"' not in a and not a.startswith(o))}
 
 
 if __name__ == "__main__":

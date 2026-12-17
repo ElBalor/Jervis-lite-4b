@@ -21,6 +21,11 @@ def test_identity_is_the_flagship():
     assert IDENTITY["creator"] == "Elbàlor"
     assert IDENTITY["company"] == "S.T.A.R.L.A.B xAI"
     assert "flagship" in SYSTEM_PROMPT
+    assert "general-purpose" in SYSTEM_PROMPT
+    assert "Heylel Yaka" in SYSTEM_PROMPT
+    assert "Think before you reply" in SYSTEM_PROMPT
+    assert "Never invent" in SYSTEM_PROMPT
+    assert IDENTITY["creator_full_name"] == "Heylel Yaka"
 
 
 def test_provenance_never_leaks():
@@ -31,19 +36,42 @@ def test_provenance_never_leaks():
     assert "Jervis-lite" in clean
 
 
-def test_backbone_is_the_qwen3_id():
-    assert BACKBONE_ID == "Qwen/Qwen3-4B-Instruct-2507"
+def test_backbone_is_the_qwen3_vl_id():
+    assert BACKBONE_ID == "Qwen/Qwen3-VL-4B-Instruct"
 
 
 # ── dataset ─────────────────────────────────────────────────────────
-def test_dataset_is_exactly_one_hundred_pairs():
+def test_dataset_is_exactly_named_pairs():
     data = dataset.build(write=False)
-    assert len(data) == 100
+    assert len(data) == 123
     cats = {}
     for row in data:
         cats[row["category"]] = cats.get(row["category"], 0) + 1
-    assert len(cats) == 10
+    assert len(cats) == 12
     assert all(n >= 4 for n in cats.values())
+
+
+def test_thinking_rows_use_native_think_format():
+    # Both Qwen bases open the assistant turn empty, so a thinking row is
+    # generation-side: <think>...</think> FIRST, then the spoken answer.
+    data = dataset.build(write=False)
+    rows = [r for r in data if r["category"] == "thinking"]
+    assert len(rows) == 14
+    for r in rows:
+        ans = r["messages"][-1]["content"]
+        assert ans.startswith("<" + "think>")
+        assert ("</" + "think>") in ans
+        visible = ans.split(("</" + "think>"))[1].strip()
+        assert visible and "qwen" not in visible.lower()
+
+
+def test_sanitize_strips_think_block():
+    # Serving must never speak the reasoning.
+    raw = ("<" + "think>\nplan the answer\n</" + "think>\n\n"
+           "I am Jervis-lite 4B.")
+    out = sanitize(raw)
+    assert "think" not in out and "plan the answer" not in out
+    assert "Jervis-lite 4B" in out
 
 
 def test_dataset_answers_are_detailed_and_clean():
@@ -56,6 +84,14 @@ def test_dataset_answers_are_detailed_and_clean():
         assert row["messages"][0]["role"] == "system"
 
 
+def test_identity_keeps_general_purpose_and_full_names():
+    data = dataset.build(write=False)
+    joined = " ".join(r["messages"][-1]["content"] for r in data)
+    assert "Heylel Yaka" in joined
+    assert "general-purpose" in joined.lower()
+    assert "S.T.A.R.L.A.B xAI" in joined
+
+
 def test_dataset_has_identity_and_architecture_coverage():
     data = dataset.build(write=False)
     cats = {r["category"] for r in data}
@@ -66,6 +102,24 @@ def test_dataset_has_identity_and_architecture_coverage():
 
 
 # ── brain ───────────────────────────────────────────────────────────
+def test_plain_questions_teach_thinking_first():
+    data = dataset.build(write=False)
+    rows = [r for r in data if r["category"] == "thinking"]
+    plain = [r for r in rows
+             if not r["messages"][1]["content"].lower().startswith(("think", "reason"))]
+    assert len(plain) >= 6
+    for r in plain:
+        assert r["messages"][-1]["content"].startswith("<" + "think>")
+
+
+def test_brain_answer_detailed_keeps_thinking_apart():
+    b = RetrievalBrain()
+    reply, thinking = b.answer_detailed("23 times 19 is what?")
+    assert reply == "437."
+    assert "380" in thinking
+    assert "think" not in reply.lower()
+
+
 def test_brain_answers_identity_and_provenance():
     b = RetrievalBrain()
     assert "Jervis-lite" in b.answer("Who are you?")
@@ -266,10 +320,11 @@ def test_routing_dataset_has_all_three_modes():
     data = dataset_routing.build(write=False)
     assert len(data) >= 25
     modes = set()
+    o = "<" + "think>"
     for row in data:
         ans = row["messages"][-1]["content"]
         modes.add("tool" if '"action": "tool"' in ans else
-                  "think" if '"action": "think"' in ans else "reply")
+                  "think" if ans.startswith(o) else "reply")
     assert modes == {"tool", "think", "reply"}
 
 
@@ -398,9 +453,69 @@ def test_health_and_chat(live_server):
     with urllib.request.urlopen(req, timeout=10) as r:
         out = json.loads(r.read())
     assert "Jervis-lite" in out["reply"]
+    assert "thinking" in out
+    assert "plan the answer" not in out["reply"]
 
 
 def test_page_served(live_server):
     with urllib.request.urlopen(f"{live_server}/", timeout=10) as r:
         page = r.read().decode()
     assert "JERVIS" in page and "speechSynthesis" in page
+
+
+# ── explicit thought-loop actions + GRPO reward ─────────────────────
+def _loop_brain(envelope):
+    class B:
+        def __init__(self):
+            self.calls = 0
+        def answer(self, text, history=None):
+            self.calls += 1
+            return envelope if self.calls == 1 else "Done from the check."
+    return B()
+
+
+def test_loop_do_counterfactual_and_rollback():
+    from jervis.agent import JervisAgent, build_tools, parse_action
+    assert parse_action('{"action":"do_test","args":{"variable":"x","value":5}}')["action"] == "do_test"
+    assert parse_action('{"action":"memory_lookup","args":{"tag":7}}')["action"] == "memory_lookup"
+    assert parse_action('{"action":"snn_check","args":{"mode":"scene"}}')["action"] == "snn_check"
+    agent = JervisAgent(_loop_brain('{"action":"counterfactual","args":{"variable":"price","value":100}}'), tools=build_tools(workspace="runs"))
+    out = agent.run("Hold price fixed at 100, what follows?")
+    assert out["mode"] == "counterfactual" and out["trace"][0]["ok"] is True
+    assert out["trace"][0]["result"]["result"]["new"] == 100
+    assert agent.loop_state.values["price"] == 100
+    rb = agent._loop_obs({"action": "rollback", "args": {"steps": 1}})
+    assert rb["result"]["values"] == {}
+
+
+def test_loop_memory_and_snn_checks_are_honest():
+    from jervis.agent import JervisAgent, build_tools
+    eyes = JervisEyes()
+    eyes.look(np.full((32, 32, 3), 180, dtype=np.uint8))
+    agent = JervisAgent(_loop_brain('{"action":"snn_check","args":{"mode":"scene"}}'), tools=build_tools(workspace="runs"), eyes=eyes)
+    out = agent.run("What do you see?")
+    assert out["mode"] == "snn_check" and out["trace"][0]["result"]["source"] == "snn_eyes"
+    assert "measurements only" in out["trace"][0]["result"]["honesty"]
+    mem = JervisAgent(_loop_brain('{"action":"memory_lookup","args":{"tag":3}}'), tools=build_tools(workspace="runs")).run("Recall tag 3")
+    assert mem["mode"] == "memory_lookup"
+    assert mem["trace"][0]["result"]["ok"] is False or mem["trace"][0]["result"]["source"] == "eternal_kv"
+
+
+def test_grpo_reward_scores_grounding():
+    from jervis.reward import group_advantages, score_think
+    good = score_think(["First name the question kind.", "Check live SNN measurements."], "The room is dim and still.", [_led := {"step": "snn_check"}])
+    bad = score_think(["Guess."], "I see a man by the door.", [])
+    assert good["total"] > bad["total"]
+    assert bad["parts"]["honest"] < 0
+    adv = group_advantages([good["total"], bad["total"]])
+    assert adv[0] > 0 > adv[1]
+
+
+def test_expanded_4b_file_is_larger_and_clean():
+    import pathlib
+    p = pathlib.Path(__file__).resolve().parent.parent / "data" / "jervis_sft.jsonl"
+    rows = [json.loads(ln) for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(rows) >= 391
+    joined = " ".join(r["messages"][-1]["content"].lower() for r in rows)
+    assert "qwen" not in joined and "alibaba" not in joined
+    assert "hold" in joined and "measurements" in joined

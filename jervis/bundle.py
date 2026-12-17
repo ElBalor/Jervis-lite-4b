@@ -37,16 +37,20 @@ import json
 import pathlib
 import shutil
 
-# The four libraries the loader imports at runtime. Kept in sync with
-# pyproject.toml; the bundle's requirements.txt pins the same floors.
+# Every library the loader imports at runtime, all from PyPI. Kept in sync
+# with pyproject.toml; the bundle's requirements.txt pins the same floors.
+# Nothing is set up by hand and nothing is imported from a sibling folder.
 REQUIREMENTS = (
     "transformers>=4.44,<5",
     "torch",
+    "numpy",
+    "pillow",
     "safetensors",
     "necrograft>=0.2.4",
     "qsa-attention>=0.3.7",
     "elbalor-neuron>=0.2.6",
     "mirror-dimension>=0.3.3",
+    "phantom-gate>=1.0.0",
     "bitsandbytes  # only needed for the 4-bit copy",
 )
 

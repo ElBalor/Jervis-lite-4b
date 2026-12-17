@@ -39,6 +39,9 @@ PRESETS = {
         "expansion_dim": 128,
         "complex_graft": 4,   # layers that get the complex GQA + neuron graft
         "born_head": True,    # NecroGraft readout on the pretrained LM head
+        "phantom_gate": 4,    # Vesper/Requiem memory on top layers
+        "phantom_rank": 16,
+        "phantom_bands": 3,
         "load_in_4bit": False,
         "agentic": False,     # purely conversational
     },
@@ -51,6 +54,9 @@ PRESETS = {
         "expansion_dim": 128,
         "complex_graft": 4,
         "born_head": True,
+        "phantom_gate": 4,
+        "phantom_rank": 16,
+        "phantom_bands": 3,
         "load_in_4bit": True,
         "agentic": True,      # keeps the instruct model's tool-calling ability
     },
@@ -62,10 +68,11 @@ def stack_report() -> None:
     import elbalor
     import mirror_dimension
     import necrograft
+    import phantom_gate
     import qsa
 
     print("stack (all imported from site-packages):")
-    for mod in (qsa, elbalor, mirror_dimension, necrograft):
+    for mod in (qsa, elbalor, mirror_dimension, necrograft, phantom_gate):
         print(f"  {mod.__name__:16s} {mod.__version__:8s} {mod.__file__}")
     print("  neuron            : elbalor.ArchD_MLP (activation, thermal, "
           "C_obs/C_do/C_struct, phase_mem)")
@@ -73,8 +80,8 @@ def stack_report() -> None:
           "destructive interference)")
     print("  position          : tag-native phase RoPE (address + resonance)")
     print("  memory            : Eternal KV, tag-addressed, layered")
-    print("  graft             : NecroGraft on attention/MLP + Born readout "
-          "on the LM head")
+    print("  graft             : NecroGraft on attention/MLP + Born readout on the LM head")
+    print("  memory branches   : Phantom Gate (Vesper fast, Requiem slow, reversible forget) - residual, near-zero at step 0")
     print("  optimizer         : AdamW + OneCycleLR")
     print("  gradient reserve  : OFF (nothing to conserve during pretraining)")
     print()
@@ -109,6 +116,8 @@ def build_argv(size: str, args) -> list[str]:
             "--out", args.out or f"runs/jervis-{size}"]
     if p["born_head"]:
         argv.append("--born-head")
+    if p.get("phantom_gate"):
+        argv += ["--phantom-gate", str(p["phantom_gate"]), "--phantom-rank", str(p.get("phantom_rank", 16)), "--phantom-bands", str(p.get("phantom_bands", 3))]
     if p["load_in_4bit"]:
         argv.append("--load-in-4bit")
     if p.get("max_steps"):
