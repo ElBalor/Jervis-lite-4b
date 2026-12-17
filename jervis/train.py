@@ -159,10 +159,11 @@ def load_pairs(path, tok):
 
 
 def tokenize(rows, tok, max_len=512):
+    _t = getattr(tok, "tokenizer", tok)
     out = []
     for prompt, full in rows:
-        p_ids = tok(prompt, add_special_tokens=False)["input_ids"]
-        f_ids = tok(full, add_special_tokens=False, truncation=True,
+        p_ids = _t(prompt, add_special_tokens=False)["input_ids"]
+        f_ids = _t(full, add_special_tokens=False, truncation=True,
                     max_length=max_len)["input_ids"]
         labels = list(f_ids)
         for k in range(min(len(p_ids), len(labels))):
