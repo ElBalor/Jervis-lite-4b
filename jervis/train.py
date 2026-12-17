@@ -103,10 +103,12 @@ try:
     import elbalor.architecture_d as _ad_mod
     _p = _ad_mod.__file__
     _src = open(_p, encoding="utf-8").read()
-    _old = "z = x @ self.weight.t() + self.bias"
-    _new = "z = x @ self.weight.t().to(x.dtype) + self.bias.to(x.dtype)"
-    if _old in _src:
-        open(_p, "w", encoding="utf-8").write(_src.replace(_old, _new))
+    _new = "z = x.to(self.weight.dtype) @ self.weight.t() + self.bias"
+    for _old in ("z = x @ self.weight.t() + self.bias",
+                 "z = x @ self.weight.t().to(x.dtype) + self.bias.to(x.dtype)"):
+        if _old in _src:
+            _src = _src.replace(_old, _new)
+    open(_p, "w", encoding="utf-8").write(_src)
 except Exception:  # noqa: BLE001
     pass
 
