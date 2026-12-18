@@ -888,6 +888,9 @@ def _main_inner():
                         for _name, _buf in list(getattr(_m, "_buffers", {}).items()):
                             if torch.is_floating_point(_buf):
                                 _buf.zero_()
+                del loss
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
                 log(f"  [nan] non-finite loss at batch {seen+1}; skipping")
                 seen += 1
                 step_count += 1

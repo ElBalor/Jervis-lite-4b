@@ -47,7 +47,7 @@ REQUIREMENTS = (
     "pillow",
     "safetensors",
     "necrograft>=0.2.4",
-    "qsa-attention>=0.3.8",
+    "qsa-attention>=0.3.9",
     "elbalor-neuron>=0.2.13",
     "mirror-dimension>=0.3.3",
     "phantom-gate>=1.0.0",

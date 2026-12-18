@@ -124,7 +124,7 @@ Jervis and Nematron are models. They are never packages. They run from pip insta
 - elbalor-neuron: 0.2.13 (half-precision native, complex matmul safe).
 - mirror-dimension: 0.3.3.
 - phantom-gate: 1.1.0.
-- qsa-attention: 0.3.8.
+- qsa-attention: 0.3.9.
 - necrograft: 0.2.4.
 
 ### 11.3 The full model (Jervis-lite VL-4B)
