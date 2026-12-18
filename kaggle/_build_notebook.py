@@ -59,7 +59,8 @@ print("cwd:", os.getcwd())
 
     code("""# Apply half-precision ArchD patches to the installed elbalor (idempotent).
 !python kaggle/patch_elbalor.py
-!python kaggle/patch_jervis.py""")
+!python kaggle/patch_jervis.py
+!python kaggle/patch_qsa.py""")
 
     code(f"""RUN = "/kaggle/working/jervis-run"
 import pathlib, shutil
