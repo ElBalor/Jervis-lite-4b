@@ -27,12 +27,14 @@ lives in the output folder either way.
 
 from __future__ import annotations
 
+import os
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
 import argparse
 import datetime
 import gc
 import json
 import math
-import os
 import pathlib
 import sys
 import time
@@ -911,6 +913,29 @@ def _main_inner():
                         "lr": float(sched.get_last_lr()[0]),
                         "grad_norm": round(locals().get("last_gnorm", 0.0), 3),
                         "thermal": round(_thermal_mean(adapters), 5)})
+        # Kaggle save guard: flush progress every epoch so a dead session
+        # leaves a readable trace and a reusable best.pt.
+        try:
+            (out_dir / "metrics.json").write_text(
+                json.dumps({"history": history, "best_val": best_val,
+                            "best_epoch": best_epoch}, indent=2),
+                encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+        # Kaggle save guard: write a last.pt every epoch so a crash never
+        # loses the latest weights, even if val did not improve.
+        try:
+            _last_payload = {name: p.detach().cpu().float()
+                             for name, p in model.named_parameters()
+                             if p.requires_grad and not p.is_complex()}
+            _last_payload.update({name: p.detach().cpu()
+                                  for name, p in model.named_parameters()
+                                  if p.requires_grad and p.is_complex()})
+            torch.save({"trainable": _last_payload, "args": vars(args),
+                        "epoch": epoch + 1, "val": val, "history": history},
+                       out_dir / "last.pt")
+        except Exception:  # noqa: BLE001
+            pass
         log(f"epoch {epoch+1}/{args.epochs}  loss {mean:.4f}  "
               f"val {val if val is not None else float('nan'):.4f}  "
               f"{time.time()-t0:.0f}s")
