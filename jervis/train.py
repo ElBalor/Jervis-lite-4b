@@ -713,9 +713,13 @@ def _main_inner():
                 cfg.num_attention_heads)
             head_dim = cfg.hidden_size // cfg.num_attention_heads
             for layer in adapters:
+                try:
+                    layer_dev = next(layer.parameters()).device
+                except StopIteration:
+                    layer_dev = torch.device(device)
                 mem = EternalMemory(kv_heads, head_dim,
                                     max_entries=args.eternal_kv,
-                                    device=str(device))
+                                    device=str(layer_dev))
                 layer.memory = mem
                 diaries.append(mem)
             log(f"[eternal-kv] diary attached to {len(diaries)} layers · "
