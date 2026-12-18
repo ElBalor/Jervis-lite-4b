@@ -12,7 +12,7 @@ dependencies = [
     "mirror-dimension>=0.3.3",
     "qsa-attention>=0.3.9",
     "necrograft>=0.2.4",
-    "elbalor-neuron>=0.2.10",
+    "elbalor-neuron>=0.2.13",
     "phantom-gate>=1.1.0",
 ]
 

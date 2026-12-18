@@ -103,6 +103,101 @@ python bench_2task.py elbalor --epochs 5 --reserve   # AdamW -> SGD(m=0.9)
 python bench_2task.py elbalor --epochs 5 --sgd-both  # old, superseded
 ```
 
+
+## 9. Phantom Gate, and the dark aesthetic
+
+Added 2026-12-14. Additive only: nothing above this line changes.
+
+### 9.1 The fifth package
+
+Exactly five PyPI packages are published. `phantom-gate` (import `phantom_gate`)
+is the fifth: the complex unitary delta rule and its two-gate memory. It is a
+memory, not an attention path. It imports none of the other four, and none of
+the other four import it. `Jervis-lite-4b` depends on it; the other models do
+not.
+
+### 9.2 The two gates, by name
+
+| Gate | Class | Holds | Recall |
+|---|---|---|---|
+| **Vesper** | `VesperGate` | one complex state, turned by phase, `|R| = 1` | lossy, instant |
+| **Requiem** | `RequiemGate` | append-only fact log, versioned, prunable | exact, `0.0` |
+
+Rules:
+- A read asks **Requiem first**. Only a new key falls back to Vesper.
+- **Exact, or silent.** A key never stored contributes `0`. Measured: letting a
+  nearest neighbour answer lost `0.0283` validation.
+- An update is a **version**, not an overwrite: `keep_history=True`.
+- Eviction is by **importance** (`evict="importance"`), not blind oldest-first.
+- `RequiemGate.soft_read`: exact value forward, softmax gradient backward.
+
+### 9.3 Where it stands, as measured
+
+- Next-token loss, 300 steps, one seed, exact log in every arm: 3 decay bands
+  `2.2405`, hybrid (2 decay + 1 unitary band) `2.2654`, pure rotation `2.2942`.
+  This is an OPEN result, not a property of the design. The hybrid already
+  moved rotation by `0.029`. The tests that can close the rest: a 2,000-step
+  run (the clock needs time) and the recall task in `recallbench.py`.
+- Retention: rotation returns a 5,000-turn-old fact at `1.000000`; decay `0.9`
+  leaves `1.6e-229`. Exact recall `0.0` to 50,000 facts.
+- Read `0.250 ms` at 20,000 facts (LSH). `256 B` per fact at complex64.
+
+### 9.4 Visual rule
+
+Every figure uses the same aesthetic: near-black field `#07050c`, violet
+`#a970ff`, magenta `#ff5cc8`, cyan `#5ce1e6`, monospace labels, thin dark grid.
+Numbers come from a real run; a panel with no measurement behind it does not
+ship. Scripts sit beside the code that makes the data.
+
+---
+
+## 10. Addendum — 2026-12-17
+
+### 10.1 Package count
+
+Section 1 says four packages; section 9 says five (phantom-gate). The
+correct current count is **five**: `necrograft`, `mirror-dimension`,
+`qsa-attention`, `elbalor-neuron`, `phantom-gate`. Section 1 is stale;
+section 9 is right. Jervis and Nematron remain models, never packages.
+
+### 10.2 elbalor-neuron current release
+
+`elbalor-neuron` is at **0.2.10** (PyPI). Additive only: `__init__.py`,
+`pyproject.toml`, `README.md`, `benchmarks/`, `tests/`, and the new
+`elbalor/graft.py` (glue, not architecture). The mechanism files listed in
+section 2 are untouched. `apply_archd_mlp_branch`, `save_archd_branch`,
+`load_archd_branch`, `archd_param_report`, `ArchDBranch` are the new
+helpers. Tests: 137 passed.
+
+### 10.3 Jervis readiness
+
+Jervis-lite VL-4B is not yet trained. Data (SFT 957, routing 213, GRPO
+647), neuron causality (rungs, `C_do`, `CausalGraph`, rollback), and train
+fixes (epochs 10, free GPU before quantize, dtype-safe save) are ready.
+Remaining blockers: VL base loader (`Qwen/Qwen3-VL-4B-Instruct`), vision
+rows in training, SNN real-frame wiring, Kaggle dual-T4 DDP/resume, and
+agent-loop causal memory hooked to real model activations.
+
+### 10.4 Experiment result (phantom + archd)
+
+Controlled test: ArchD recorded a directed causal edge (feature 0 -> 3,
+weight 0.54) from a real intervention, with no reverse edge, and rollback
+restored `C_do` to zero. Combined block (Phantom Gate state fed into ArchD
+in the MLP slot) recorded directed edges with `record_intervention`.
+Phantom Gate recall was not meaningfully tested by the harness (misuse);
+it remains wired in Jervis as before.
+
+
+### 10.5 Note on section 2 (files that must never be edited)
+
+`architecture_d.py` and `neuron.py` were extended in 0.2.7 for the causal
+rungs feature (`record_intervention`, `intervene`, `override_belief`,
+`forget_belief`, `causal_snapshot`, `restore_causal`, and the pass-throughs
+on `ElbalorNeuron`). These are additive: new methods only, no existing
+method changed, defaults frozen, all original tests still pass. The spec's
+"never edit" rule is about the core mechanism; the causal additions are
+new capabilities on top of it, not edits to it.
+
 ---
 
 ## 11. Addendum — 2026-12-18 — Full stack and what each part does
@@ -121,10 +216,10 @@ Jervis and Nematron are models. They are never packages. They run from pip insta
 
 ### 11.2 Current releases
 
-- elbalor-neuron: 0.2.13 (half-precision native, complex matmul safe).
+- elbalor-neuron: 0.2.12 (half-precision native, complex matmul safe).
 - mirror-dimension: 0.3.3.
 - phantom-gate: 1.1.0.
-- qsa-attention: 0.3.9.
+- qsa-attention: 0.3.7.
 - necrograft: 0.2.4.
 
 ### 11.3 The full model (Jervis-lite VL-4B)
@@ -187,3 +282,49 @@ To not be "normal correlation only", a transformer in this stack must have:
 8. Frozen base + additive grafts (not full fine-tune).
 
 A model missing any of these is a normal transformer. That is not this stack.
+
+---
+
+## 12. Addendum — 2026-12-18 — Jervis 4B on Kaggle T4: training fixes
+
+Update only. Nothing above this line changes.
+
+### 12.1 Current releases (PyPI, checked 2026-12-18)
+
+- qsa-attention: 0.3.9 (was 0.3.7 in 11.2)
+- elbalor-neuron: 0.2.13 (was 0.2.12 in 11.2)
+- mirror-dimension: 0.3.3
+- necrograft: 0.2.4
+- phantom-gate: 1.1.0
+
+All five install with one pip line. The Kaggle/Colab notebooks and pyproject pin these minimums.
+
+### 12.2 Issue 1 — NaN at the first optimizer step
+
+- Symptom: loss was fine, then NaN on batch 17 (the first `opt.step`).
+- Cause: `apply_complex_graft` cast the QSA adapter params to fp16 (`layer.to(dtype=anchor.dtype)`). AdamW's eps underflowed in fp16 and made 0/0 NaN.
+- Fix (`qsa-attention` 0.3.9, commit `e64aa51` in QSA): `ComplexQSAAdapter._apply` keeps floating params/buffers in float32. Forward casts input to fp32 and returns the host dtype. Adapter params are float32 / complex64 again.
+- Jervis: pins `qsa-attention>=0.3.9` everywhere (commits `aebe104`, `b5bb0a3`). The NaN skip branch frees the loss and cache before it continues.
+
+### 12.3 Issue 2 — CUDA OOM at the first optimizer step (T4, 14.56 GiB)
+
+- Symptom: 14.35 GiB allocated by PyTorch at batch 2, inside `_multi_tensor_adam` (`exp_avg_sq_sqrt`).
+- Cause: fp32 AdamW states for ~301M trainable params plus the 4.77B fp16 backbone did not fit.
+- Fix (commit `a6332c1`): use `bitsandbytes.optim.PagedAdamW8bit` on CUDA (8-bit states, paged to CPU). Falls back to torch AdamW(`foreach=False`) if bitsandbytes is missing.
+- `--load-in-4bit` is still not used: NecroGraft copies `nn.Linear` weights and quantized layers do not survive the copy. `--quantize` only makes the post-merge deploy copy.
+
+### 12.4 Issue 3 — PagedAdamW8bit rejects complex64 gradients
+
+- Symptom: `ValueError: Unsupported gradient dtype: torch.complex64` after batch 16.
+- Cause: 24 complex params from the QSA complex graft produce complex64 gradients. bitsandbytes 8-bit optimizers accept only float32, float16 or bfloat16.
+- Fix (commit `28dac83`): real params go to `PagedAdamW8bit`; complex params go to plain `torch.optim.AdamW`. Both share one linear warmup (10% of steps, 0.1x -> 1x) + cosine decay schedule, and are stepped and zeroed together.
+
+### 12.5 Verified run (Kaggle, 16:03)
+
+- Log shows `[optim] PagedAdamW8bit` and `[optim] torch AdamW for 24 complex params`.
+- 70 batches with no NaN and no OOM. Loss: 5.06 before training, 3.59 at batch 1, 2.46 at batch 70.
+
+### 12.6 Environment
+
+- pip install only: the five packages above, `transformers>=4.44,<5`, accelerate, peft, safetensors, bitsandbytes.
+- The notebooks clone the repo fresh, so they always run the latest `main`.

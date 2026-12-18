@@ -45,8 +45,8 @@ pip install -r requirements.txt      # transformers, datasets, peft, ...
 ```
 
 No version numbers to remember: the fixed builds are simply the latest on PyPI
-(`necrograft` 0.2.3, `qsa-attention` 0.3.5, `elbalor-neuron` 0.2.6,
-`mirror-dimension` 0.3.3). An environment that already holds an older copy is
+(`necrograft` 0.2.4, `qsa-attention` 0.3.9, `elbalor-neuron` 0.2.13,
+`mirror-dimension` 0.3.3, `phantom-gate` 1.1.0). An environment that already holds an older copy is
 the one case pip will not touch on its own — there, upgrade it:
 
 ```bash
@@ -178,3 +178,22 @@ logits per step).
 Next diagnostic: run with `-X faulthandler` on 8 steps to get the C-level
 frame, and check whether the 4 GB card is being starved by the CUDA context
 init (the fallback to CPU happens before any allocation).
+
+## Training fix log — Jervis 4B on Kaggle T4 (2026-12-18)
+
+Full detail is in `ARCHITECTURE_SPEC.md` section 12. Nothing here replaces
+the sections above; this is the record of what broke and what fixed it.
+
+1. **NaN at the first optimizer step.** QSA adapter params were cast to fp16,
+   and AdamW eps underflowed. Fixed in `qsa-attention 0.3.9`: adapter params
+   stay float32/complex64. Jervis pins `qsa-attention>=0.3.9`.
+2. **CUDA OOM at the first optimizer step.** fp32 AdamW states for ~301M
+   trainable params did not fit a 14.56 GiB T4. Fixed with
+   `bitsandbytes.optim.PagedAdamW8bit` on CUDA (fallback: torch AdamW).
+3. **PagedAdamW8bit rejects complex64 gradients.** The complex graft has 24
+   complex params. Fixed by putting real params on `PagedAdamW8bit` and
+   complex params on plain `torch.optim.AdamW`, with one shared warmup (10%)
+   + cosine schedule.
+
+`--load-in-4bit` stays off: NecroGraft copies `nn.Linear` weights and
+quantized layers do not survive that copy.
