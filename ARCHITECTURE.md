@@ -90,8 +90,8 @@ retraining weights.
 - C_obs: observational. Fills during forward (small).
 - C_do: interventional. Fills via record_intervention on real activations.
   A plain forward pass alone does not populate it.
-- C_struct: structural. Off by default. Enable with use_structural_readout +
-  commit_domain.
+- C_struct: structural. On by default (structural readout enabled).
+  commit_domain fills it from C_do.
 
 They are separate memories. Never collapse them. They hold directed effects,
 not correlations.

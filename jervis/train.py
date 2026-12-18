@@ -338,6 +338,13 @@ def _supervised_loss(model, ids, labels, mask):
                             _b.mlp.fc1.record_intervention(_obs.to(_dev), _do.to(_dev), feature=0)
                         except Exception:  # noqa: BLE001
                             pass
+                # Commit domain so C_struct fills from C_do.
+                for _b in (ARCHD_BRANCHES or []):
+                    try:
+                        _b.mlp.fc1.commit_domain()
+                        _b.mlp.fc2.commit_domain()
+                    except Exception:  # noqa: BLE001
+                        pass
         except Exception:  # noqa: BLE001
             pass
     shift_hidden = hidden[:, :-1]
@@ -713,7 +720,11 @@ def _main_inner():
                 hd = (args.archd_hidden, _hs)
             archd = apply_archd_mlp_branch(
                 model, num_upper_layers=args.archd,
-                hidden_dims=hd)
+                hidden_dims=hd, do_self_intervention=False)
+            # Enable structural readout so C_struct is used, not ignored.
+            for _b in archd:
+                _b.mlp.fc1.enable_structural_readout(True)
+                _b.mlp.fc2.enable_structural_readout(True)
             log(f"[archd] {archd_param_report(archd)}")
             ARCHD_BRANCHES.clear()
             ARCHD_BRANCHES.extend(archd if archd else [])
