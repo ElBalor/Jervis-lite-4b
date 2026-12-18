@@ -86,7 +86,7 @@ print("archd saved:", pathlib.Path("/kaggle/working/jervis-run/merged/archd_bran
 
 
 SPECS = [
-    {"file": "JERVIS_LITE_4B_KAGGLE.ipynb", "title": "JERVIS-LITE 4B — Kaggle agentic training", "model": "Qwen/Qwen3-VL-4B-Instruct", "train_args": "--model Qwen/Qwen3-VL-4B-Instruct --data /kaggle/working/Jervis-lite-4b/data/jervis_sft.jsonl --extra-data /kaggle/working/Jervis-lite-4b/data/routing_sft.jsonl --epochs 10 --lr 2e-4 --batch 1 --grad-accum 16 --expansion-dim 128 --variant learned --complex-graft 4 --born-head --phantom-gate 4 --phantom-rank 16 --phantom-bands 3 --max-len 512 --memory-window 256 --val-frac 0.15 --quantize --archd 4 --eternal-kv 65536"},
+    {"file": "JERVIS_LITE_4B_KAGGLE.ipynb", "title": "JERVIS-LITE 4B — Kaggle agentic training", "model": "Qwen/Qwen3-VL-4B-Instruct", "train_args": "--model Qwen/Qwen3-VL-4B-Instruct --data /kaggle/working/Jervis-lite-4b/data/jervis_sft.jsonl --extra-data /kaggle/working/Jervis-lite-4b/data/routing_sft.jsonl --epochs 10 --lr 2e-4 --batch 1 --grad-accum 16 --expansion-dim 128 --variant learned --complex-graft 4 --born-head --phantom-gate 4 --phantom-rank 16 --phantom-bands 3 --max-len 512 --memory-window 256 --val-frac 0.15 --quantize --archd 4 --eternal-kv 65536 --multi-gpu"},
     {"file": "JERVIS_LITE_0.5B_KAGGLE.ipynb", "title": "JERVIS-LITE 0.5B — Kaggle conversational training", "model": "Qwen/Qwen2.5-0.5B-Instruct", "train_args": "--model Qwen/Qwen2.5-0.5B-Instruct --data /kaggle/working/Jervis-lite-4b/data/jervis_sft.jsonl --epochs 12 --lr 5e-4 --batch 4 --grad-accum 4 --expansion-dim 128 --variant learned --complex-graft 4 --born-head --phantom-gate 4 --phantom-rank 16 --phantom-bands 3 --max-len 512 --val-frac 0.15 --quantize"},
 ]
 
