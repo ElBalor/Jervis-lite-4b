@@ -71,7 +71,21 @@ A model missing any of these is a normal transformer. That is not this stack.
 6. The Born head turns hidden states into logits.
 7. Loss is cross-entropy on answer tokens only.
 
-## 6. Causal rungs (not correlation)
+## 6. Belief override and forget (leaky control)
+
+The neuron can change its mind. These methods exist on every ArchD layer:
+
+- intervene(activation, feature, value): predict under do(feature := value).
+- override_belief(feature, target, value): force C_do[feature, target] = value.
+  Use when a real test contradicts what the neuron believed.
+- forget_belief(feature, target=None): erase one belief, or a whole row.
+- causal_snapshot / restore_causal: save and roll back causal state.
+
+This is the leaky part: beliefs are not frozen. They update, override, and
+forget on demand. That is what makes continual learning possible without
+retraining weights.
+
+## 7. Causal rungs (not correlation)
 
 - C_obs: observational. Fills during forward (small).
 - C_do: interventional. Fills via record_intervention on real activations.
@@ -82,7 +96,7 @@ A model missing any of these is a normal transformer. That is not this stack.
 They are separate memories. Never collapse them. They hold directed effects,
 not correlations.
 
-## 7. Training protocol
+## 8. Training protocol
 
 - Pretraining: AdamW.
 - Continual learning: SGD with momentum 0.9.
@@ -93,14 +107,14 @@ not correlations.
 - Half precision: complex core runs in float32. All state buffers stay
   float32. Never cast them to half.
 
-## 8. Half precision (fp16/bf16)
+## 9. Half precision (fp16/bf16)
 
 The complex core input is cast to float32 complex before matmul. C_proj_in,
 C_proj_out, heads, and all state buffers (thermal_mag, C_real, C_do, etc.)
 stay float32. This prevents precision loss and NaN on T4 (fp16) and Ampere
 (bf16).
 
-## 9. How to verify
+## 10. How to verify
 
 - C_do must be non-zero after record_intervention.
 - Rollback must restore C_do to zero.
