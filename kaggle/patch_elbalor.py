@@ -14,22 +14,8 @@ from __future__ import annotations
 
 import pathlib
 
-_ROBUST_Z = (
-    "        if x.is_complex():\n"
-    "            x = torch.complex(x.real.float(), x.imag.float())\n"
-    "        else:\n"
-    "            x = torch.complex(x.float(),\n"
-    "                              torch.zeros_like(x, dtype=torch.float32))\n"
-    "        z = x @ self.weight.to(torch.complex64).t() + self.bias.to(torch.complex64)"
-)
-_ROBUST_ZDO = (
-    "                    if x_do.is_complex():\n"
-    "                        x_do = torch.complex(x_do.real.float(), x_do.imag.float())\n"
-    "                    else:\n"
-    "                        x_do = torch.complex(x_do.float(),\n"
-    "                                            torch.zeros_like(x_do, dtype=torch.float32))\n"
-    "                    z_do = x_do @ self.weight.to(torch.complex64).t() + self.bias.to(torch.complex64)"
-)
+_ROBUST_Z = "z = (torch.complex(x.real.float(), x.imag.float()) if x.is_complex() else torch.complex(x.float(), torch.zeros_like(x, dtype=torch.float32))) @ self.weight.to(torch.complex64).t() + self.bias.to(torch.complex64)"
+_ROBUST_ZDO = "z_do = (torch.complex(x_do.real.float(), x_do.imag.float()) if x_do.is_complex() else torch.complex(x_do.float(), torch.zeros_like(x_do, dtype=torch.float32))) @ self.weight.to(torch.complex64).t() + self.bias.to(torch.complex64)"
 
 try:
     import elbalor.architecture_d as _ad
@@ -38,17 +24,15 @@ except Exception as exc:  # noqa: BLE001
     raise SystemExit(f"elbalor not installed: {exc}")
 
 _ad_src = _ad_path.read_text(encoding="utf-8")
-# Collapse any prior variant to the robust form.
 for _old in ("z = x @ self.weight.t() + self.bias",
              "z = x.to(self.weight.dtype) @ self.weight.t() + self.bias",
              "z = x @ self.weight.t().to(x.dtype) + self.bias.to(x.dtype)"):
     if _old in _ad_src:
         _ad_src = _ad_src.replace(_old, _ROBUST_Z)
-for _old in ("                    z_do = x_do @ self.weight.t() + self.bias",
-             "                    z_do = x_do.to(self.weight.dtype) @ self.weight.t() + self.bias"):
+for _old in ("z_do = x_do @ self.weight.t() + self.bias",
+             "z_do = x_do.to(self.weight.dtype) @ self.weight.t() + self.bias"):
     if _old in _ad_src:
         _ad_src = _ad_src.replace(_old, _ROBUST_ZDO)
-# _apply override (pin C_proj linears to float32)
 if "def _apply(self, fn, recurse=True):" not in _ad_src:
     anchor = "        self._pending_mag = None\n"
     method = (anchor +
@@ -85,7 +69,6 @@ _new2 = ("        if self.task_bias_mode == \"fixed\":\n"
          "        return self.heads[0](h).to(in_dtype)")
 if _old2 in _em_src:
     _em_src = _em_src.replace(_old2, _new2)
-# _apply override for heads
 if "def _apply(self, fn, recurse=True):" not in _em_src:
     anchor = "class ArchD_MLP(nn.Module):\n    def __init__"
     method = ("class ArchD_MLP(nn.Module):\n"

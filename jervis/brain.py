@@ -32,15 +32,15 @@ try:
     import elbalor.architecture_d as _ad_mod
     _p = _ad_mod.__file__
     _src = open(_p, encoding="utf-8").read()
-    _robust_z = ("        (torch.complex(x.real.float(), x.imag.float()) if x.is_complex() else torch.complex(x.float(), torch.zeros_like(x, dtype=torch.float32))) @ self.weight.to(torch.complex64).t() + self.bias.to(torch.complex64)")
+    _robust_z = "z = (torch.complex(x.real.float(), x.imag.float()) if x.is_complex() else torch.complex(x.float(), torch.zeros_like(x, dtype=torch.float32))) @ self.weight.to(torch.complex64).t() + self.bias.to(torch.complex64)"
     for _old in ("z = x @ self.weight.t() + self.bias",
                  "z = x.to(self.weight.dtype) @ self.weight.t() + self.bias",
                  "z = x @ self.weight.t().to(x.dtype) + self.bias.to(x.dtype)"):
         if _old in _src:
             _src = _src.replace(_old, _robust_z)
-    _robust_zdo = ("                    (torch.complex(x_do.real.float(), x_do.imag.float()) if x_do.is_complex() else torch.complex(x_do.float(), torch.zeros_like(x_do, dtype=torch.float32))) @ self.weight.to(torch.complex64).t() + self.bias.to(torch.complex64)")
-    for _old in ("                    z_do = x_do @ self.weight.t() + self.bias",
-                 "                    z_do = x_do.to(self.weight.dtype) @ self.weight.t() + self.bias"):
+    _robust_zdo = "z_do = (torch.complex(x_do.real.float(), x_do.imag.float()) if x_do.is_complex() else torch.complex(x_do.float(), torch.zeros_like(x_do, dtype=torch.float32))) @ self.weight.to(torch.complex64).t() + self.bias.to(torch.complex64)"
+    for _old in ("z_do = x_do @ self.weight.t() + self.bias",
+                 "z_do = x_do.to(self.weight.dtype) @ self.weight.t() + self.bias"):
         if _old in _src:
             _src = _src.replace(_old, _robust_zdo)
     open(_p, "w", encoding="utf-8").write(_src)
