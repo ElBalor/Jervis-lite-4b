@@ -493,7 +493,7 @@ def _main_inner():
     ap.add_argument("--memory-window", type=int, default=1024,
                     help="hot-read bound: how many of the newest diary "
                          "entries join each forward as attention columns "
-                         "(qsa-attention >= 0.3.8). The diary itself still "
+                         "(qsa-attention >= 0.3.9). The diary itself still "
                          "persists in full; this only bounds the per-step "
                          "read, without which attention cost -- and VRAM -- "
                          "grow with every committed entry until the run OOMs "
