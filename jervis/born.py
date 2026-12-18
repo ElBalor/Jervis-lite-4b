@@ -79,7 +79,20 @@ class GraftedBornHead(nn.Module):
         if ref is not None:
             self.to(device=ref.device, dtype=ref.dtype)
 
+    def _device(self):
+        # The device the graft's tensors actually live on. The wrapped base
+        # head may be accelerate-dispatched to a different GPU than the
+        # hidden state arriving here, so anchor every projection to the base
+        # head's own device instead of trusting hidden.device.
+        for module in (self.base, self.down, self.up):
+            try:
+                return next(module.parameters()).device
+            except StopIteration:
+                continue
+        return torch.device("cpu")
+
     def _psi(self, hidden):
+        hidden = hidden.to(self._device())
         # Anchor the amplitude at 1. Two reasons, both load-bearing:
         #   * |psi|^2 = 1 is a constant, so the centred correction is exactly
         #     zero and the base logits are preserved at init;
@@ -103,6 +116,7 @@ class GraftedBornHead(nn.Module):
         # The frozen pretrained head is real; only the real part of a complex
         # hidden state can contribute to it. The imaginary stream is carried by
         # the Born branch below, which is where it is meant to act.
+        hidden = hidden.to(self._device())
         base = self.base(hidden.real) if hidden.is_complex() else self.base(hidden)
         r, i = self._psi(hidden)
         z = born_logits(r, i, self.eps)
@@ -117,6 +131,7 @@ class GraftedBornHead(nn.Module):
         return (base + self.alpha * z).to(base.dtype)
 
     def born_probabilities(self, hidden):
+        hidden = hidden.to(self._device())
         r, i = self._psi(hidden)
         return born_probabilities(r, i, self.eps)
 
