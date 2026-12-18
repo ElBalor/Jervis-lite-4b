@@ -168,7 +168,7 @@ All grafts are residual and near-zero at step 0. The base stays frozen.
 - AdamW pretraining, then SGD (momentum 0.9) continual. Different optimizers, never shared.
 - ArchD causal rungs (C_do) now fill during training via record_intervention on real hidden states.
 - C_obs fills during forward (small, by design).
-- C_struct off by default; enable with use_structural_readout + commit_domain.
+- C_struct on by default (structural readout enabled); commit_domain fills it from C_do.
 - NaN guards skip non-finite loss/grad steps.
 - Multi-GPU (device_map auto) with device fixes.
 - Scheduler: linear warmup (10%) + cosine decay.
