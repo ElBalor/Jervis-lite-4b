@@ -57,7 +57,11 @@ print("cwd:", os.getcwd())
 !pip install -q "qsa-attention>=0.3.7" "elbalor-neuron>=0.2.10" "mirror-dimension>=0.3.3" "necrograft>=0.2.4" "phantom-gate>=1.1.0"
 !python -c "import qsa, elbalor, mirror_dimension, necrograft as n, phantom_gate as pg; print('ok', elbalor.__version__, pg.__version__)" """)
 
-    code("""!python scripts/train_jervis.py --dry-run --size 4b --no-4bit 2>&1 | tail -20""")
+    code("""# Apply half-precision ArchD patches to the installed elbalor (idempotent).
+!python kaggle/patch_elbalor.py
+!python kaggle/patch_jervis.py""")
+
+    code("""!python scripts/check_stack.py""")
 
     code(f"""RUN = "/kaggle/working/jervis-run"
 import pathlib, shutil
