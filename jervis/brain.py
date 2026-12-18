@@ -90,13 +90,13 @@ try:
         for _m in (getattr(self, "C_proj_in", None),
                    getattr(self, "C_proj_out", None)):
             if _m is not None:
-                _m.to(torch.float32)
+                _m.to(_t.float32)
         return out
     _ad.ArchD_STDP_Linear._apply = _ad_apply
     def _em_apply(self, fn, recurse=True):
         out = _t.nn.Module._apply(self, fn, recurse)
         for _h in getattr(self, "heads", []):
-            _h.to(torch.float32)
+            _h.to(_t.float32)
         return out
     _em.ArchD_MLP._apply = _em_apply
 except Exception:  # noqa: BLE001
