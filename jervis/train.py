@@ -1285,14 +1285,17 @@ def _main_inner():
         # back into merged/ (HFBrain committed them in RAM during the proof;
         # without this the shipped model would revert to the pre-proof diary).
         saved = []
-        try:
-            saved = brain.save_eternal(str(merged_dir))  # noqa: F821
-            if saved:
-                log(f"[eternal-kv] diary flushed into merged/: "
-                    f"{len(saved)} files (chat-proof writes saved)")
-        except Exception as exc:  # noqa: BLE001
-            log(f"[eternal-kv] WARNING final diary flush failed "
-                f"({type(exc).__name__}: {exc})")
+        if "brain" in locals() or "brain" in globals():
+            try:
+                saved = brain.save_eternal(str(merged_dir))  # noqa: F821
+                if saved:
+                    log(f"[eternal-kv] diary flushed into merged/: "
+                        f"{len(saved)} files (chat-proof writes saved)")
+            except Exception as exc:  # noqa: BLE001
+                log(f"[eternal-kv] WARNING final diary flush failed "
+                    f"({type(exc).__name__}: {exc})")
+        else:
+            log("[eternal-kv] chat proof did not run; skipping diary flush")
         metrics["eternal_kv_flushed_files"] = len(saved)
 
         # Deploy bundle: the self-contained folder anyone can take and run

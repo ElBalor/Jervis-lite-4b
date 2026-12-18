@@ -54,13 +54,8 @@ print("cwd:", os.getcwd())
 !ls""")
 
     code("""!pip install -q "transformers>=4.44,<5" "accelerate>=0.33" "peft>=0.11" safetensors bitsandbytes matplotlib
-!pip install -q "qsa-attention>=0.3.7" "elbalor-neuron>=0.2.12" "mirror-dimension>=0.3.3" "necrograft>=0.2.4" "phantom-gate>=1.1.0"
+!pip install -q "qsa-attention>=0.3.8" "elbalor-neuron>=0.2.13" "mirror-dimension>=0.3.3" "necrograft>=0.2.4" "phantom-gate>=1.1.0"
 !python -c "import qsa, elbalor, mirror_dimension, necrograft as n, phantom_gate as pg; print('ok', elbalor.__version__, pg.__version__)" """)
-
-    code("""# Apply half-precision ArchD patches to the installed elbalor (idempotent).
-!python kaggle/patch_elbalor.py
-!python kaggle/patch_jervis.py
-!python kaggle/patch_qsa.py""")
 
     code(f"""RUN = "/kaggle/working/jervis-run"
 import pathlib, shutil
