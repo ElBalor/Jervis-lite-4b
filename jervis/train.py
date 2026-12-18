@@ -312,17 +312,22 @@ def _supervised_loss(model, ids, labels, mask):
     Same loss, far less memory."""
     base = getattr(model, "model", None)
     if base is None:
-        logits = model(input_ids=ids, attention_mask=mask).logits
+        out = model(input_ids=ids, attention_mask=mask)
+        logits = out.logits
+        labels = labels.to(logits.device)
         return F.cross_entropy(logits[:, :-1].reshape(-1, logits.size(-1)).float(),
                                labels[:, 1:].reshape(-1), ignore_index=-100)
     hidden = base(input_ids=ids, attention_mask=mask).last_hidden_state
     shift_hidden = hidden[:, :-1]
-    shift_labels = labels[:, 1:]
+    shift_labels = labels[:, 1:].to(hidden.device)
     sel = shift_labels != -100
     if int(sel.sum()) == 0:
         return hidden.sum() * 0.0
-    logits = model.lm_head(shift_hidden[sel])
-    return F.cross_entropy(logits.float(), shift_labels[sel])
+    lm_head = model.lm_head
+    sel_hidden = shift_hidden[sel].to(lm_head.weight.device)
+    logits = lm_head(sel_hidden)
+    return F.cross_entropy(logits.float(),
+                          shift_labels[sel].to(logits.device))
 
 
 def _eval_loss(model, rows, tok, device, limit=16):
