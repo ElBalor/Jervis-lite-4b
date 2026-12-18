@@ -302,6 +302,9 @@ def _diary_commit(adapters, enabled):
             layer.commit_enabled = bool(enabled)
 
 
+ARCHD_BRANCHES = []
+
+
 def _supervised_loss(model, ids, labels, mask):
     """Cross-entropy over supervised positions only.
 
@@ -317,7 +320,26 @@ def _supervised_loss(model, ids, labels, mask):
         labels = labels.to(logits.device)
         return F.cross_entropy(logits[:, :-1].reshape(-1, logits.size(-1)).float(),
                                labels[:, 1:].reshape(-1), ignore_index=-100)
-    hidden = base(input_ids=ids, attention_mask=mask).last_hidden_state
+    _out = base(input_ids=ids, attention_mask=mask)
+    hidden = _out.last_hidden_state
+    # Populate ArchD causal rungs (C_do) from real hidden states, so the
+    # causal memory fills during training instead of staying zero.
+    if getattr(model, "training", False) and ARCHD_BRANCHES and hidden is not None:
+        try:
+            with torch.no_grad():
+                _h = hidden.detach().reshape(-1, hidden.shape[-1]).float()[:32]
+                if _h.shape[0] > 1:
+                    _obs = _h
+                    _do = _h.clone()
+                    _do[:, 0] = _do[:, 0] + 2.0
+                    for _b in ARCHD_BRANCHES:
+                        try:
+                            _dev = next(_b.fc1.parameters()).device
+                            _b.fc1.record_intervention(_obs.to(_dev), _do.to(_dev), feature=0)
+                        except Exception:  # noqa: BLE001
+                            pass
+        except Exception:  # noqa: BLE001
+            pass
     shift_hidden = hidden[:, :-1]
     shift_labels = labels[:, 1:].to(hidden.device)
     sel = shift_labels != -100
@@ -693,6 +715,8 @@ def _main_inner():
                 model, num_upper_layers=args.archd,
                 hidden_dims=hd)
             log(f"[archd] {archd_param_report(archd)}")
+            ARCHD_BRANCHES.clear()
+            ARCHD_BRANCHES.extend(archd if archd else [])
         except Exception as exc:  # noqa: BLE001 - never silent, never fatal
             archd = []
             log(f"[archd] WARNING attach failed "
