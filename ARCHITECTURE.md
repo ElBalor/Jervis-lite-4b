@@ -144,7 +144,7 @@ Training-only extras (also pip): `peft`, `accelerate`, `datasets`, `matplotlib` 
 
 Optional: `edge-tts` (server voice), `opencv-python` (`cv2` local camera), `faster-whisper` (better ASR). The demo runs without them.
 
-**Verified on this machine (16 Dec 2026):** `qsa-attention 0.3.7`, `elbalor-neuron 0.2.6`, `mirror-dimension 0.3.3`, `necrograft 0.2.4`, `phantom-gate 1.1.0` (installed from PyPI), `torch 2.8.0+cu126`, `transformers 4.57.6`, `numpy 2.4.4`, `pillow 11.3.0`, `safetensors 0.8.0`, `accelerate 1.14.0`, `peft 0.19.1`, `datasets 5.0.0`.
+**Verified on this machine (16 Dec 2026):** `qsa-attention 0.3.7`, `elbalor-neuron 0.2.12` (state buffers pinned to float32 under half precision), `mirror-dimension 0.3.3`, `necrograft 0.2.4`, `phantom-gate 1.1.0` (installed from PyPI), `torch 2.8.0+cu126`, `transformers 4.57.6`, `numpy 2.4.4`, `pillow 11.3.0`, `safetensors 0.8.0`, `accelerate 1.14.0`, `peft 0.19.1`, `datasets 5.0.0`.
 
 The deploy bundle writes this same list into its own `requirements.txt` (`jervis/bundle.py`, `REQUIREMENTS`), so a recipient runs one command and talks:
 
