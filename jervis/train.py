@@ -818,7 +818,25 @@ def _main_inner():
         params.extend(p for p in branch.parameters() if p.requires_grad)
     for branch in archd:
         params.extend(p for p in branch.parameters() if p.requires_grad)
-    opt = torch.optim.AdamW(params, lr=args.lr, weight_decay=0.0)
+    opt = None
+    if torch.cuda.is_available():
+        try:
+            # 8-bit paged AdamW keeps two states per param in 1 byte instead of
+            # 4, and pages them to CPU on spikes. On a 14.5 GB T4 the fp32
+            # AdamW states for ~300M trainable params filled the GPU during
+            # the first opt.step(); this keeps the same algorithm with ~1/4
+            # the state memory.
+            import bitsandbytes as _bnb
+            opt = _bnb.optim.PagedAdamW8bit(params, lr=args.lr,
+                                            weight_decay=0.0)
+            log("[optim] PagedAdamW8bit (8-bit states, paged to CPU)")
+        except Exception as _exc:  # noqa: BLE001
+            opt = None
+            log(f"[optim] 8-bit AdamW unavailable ({type(_exc).__name__}: "
+                f"{_exc}); using torch AdamW")
+    if opt is None:
+        opt = torch.optim.AdamW(params, lr=args.lr, weight_decay=0.0,
+                                foreach=False)
     pairs = load_pairs(args.data, tok)
     for extra in args.extra_data:
         extra_pairs = load_pairs(extra, tok)
