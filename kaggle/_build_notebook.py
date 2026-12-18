@@ -76,8 +76,10 @@ print("before:", m['loss_before'], "after:", m['loss_after'], "best_val:", m['be
 print("chat_proof:", m.get('chat_proof'))
 print("archd saved:", pathlib.Path("/kaggle/working/jervis-run/merged/archd_branch.pt").exists())""")
 
-    code("""# GRPO smoke
+    code("""# GRPO smoke (no model needed)
 !python scripts/train_grpo_think.py --dry-run --data /kaggle/working/Jervis-lite-4b/data/jervis_grpo.jsonl""")
+    code("""# GRPO on the merged model (run after training finishes)
+!python scripts/train_grpo_think.py --model /kaggle/working/jervis-run/merged --data /kaggle/working/Jervis-lite-4b/data/jervis_grpo.jsonl --limit 30 --group 4 --out /kaggle/working/grpo_winners.jsonl""")
 
     nb = {"cells": CELLS, "metadata": {"accelerator": "GPU", "kernelspec": {"display_name": "Python 3", "name": "python3"}, "language_info": {"name": "python"}}, "nbformat": 4, "nbformat_minor": 0}
     path = pathlib.Path(__file__).with_name(spec["file"])
