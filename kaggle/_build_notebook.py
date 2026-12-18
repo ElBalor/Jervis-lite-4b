@@ -61,8 +61,6 @@ print("cwd:", os.getcwd())
 !python kaggle/patch_elbalor.py
 !python kaggle/patch_jervis.py""")
 
-    code("""!python scripts/check_stack.py""")
-
     code(f"""RUN = "/kaggle/working/jervis-run"
 import pathlib, shutil
 if pathlib.Path(RUN).exists():
