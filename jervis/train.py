@@ -818,8 +818,13 @@ def _main_inner():
         params.extend(p for p in branch.parameters() if p.requires_grad)
     for branch in archd:
         params.extend(p for p in branch.parameters() if p.requires_grad)
+    # bitsandbytes 8-bit optimizers reject complex64 gradients, and the QSA
+    # complex graft holds complex64 parameters. Keep those on plain AdamW and
+    # put all real parameters on the 8-bit paged optimizer.
+    complex_params = [p for p in params if p.is_complex()]
+    real_params = [p for p in params if not p.is_complex()]
     opt = None
-    if torch.cuda.is_available():
+    if torch.cuda.is_available() and real_params:
         try:
             # 8-bit paged AdamW keeps two states per param in 1 byte instead of
             # 4, and pages them to CPU on spikes. On a 14.5 GB T4 the fp32
@@ -827,7 +832,7 @@ def _main_inner():
             # the first opt.step(); this keeps the same algorithm with ~1/4
             # the state memory.
             import bitsandbytes as _bnb
-            opt = _bnb.optim.PagedAdamW8bit(params, lr=args.lr,
+            opt = _bnb.optim.PagedAdamW8bit(real_params, lr=args.lr,
                                             weight_decay=0.0)
             log("[optim] PagedAdamW8bit (8-bit states, paged to CPU)")
         except Exception as _exc:  # noqa: BLE001
@@ -835,8 +840,13 @@ def _main_inner():
             log(f"[optim] 8-bit AdamW unavailable ({type(_exc).__name__}: "
                 f"{_exc}); using torch AdamW")
     if opt is None:
-        opt = torch.optim.AdamW(params, lr=args.lr, weight_decay=0.0,
-                                foreach=False)
+        opt = torch.optim.AdamW(real_params or params, lr=args.lr,
+                                weight_decay=0.0, foreach=False)
+    opts = [opt]
+    if complex_params:
+        opts.append(torch.optim.AdamW(complex_params, lr=args.lr,
+                                      weight_decay=0.0, foreach=False))
+        log(f"[optim] torch AdamW for {len(complex_params)} complex params")
     pairs = load_pairs(args.data, tok)
     for extra in args.extra_data:
         extra_pairs = load_pairs(extra, tok)
@@ -854,16 +864,35 @@ def _main_inner():
           f"{len(train_rows)} train / {len(val_rows)} val")
     steps = math.ceil(len(rows) / args.batch) * args.epochs
     warmup_steps = max(1, int(0.1 * max(steps, 1)))
-    sched = torch.optim.lr_scheduler.SequentialLR(
-        opt,
-        schedulers=[
-            torch.optim.lr_scheduler.LinearLR(
-                opt, start_factor=0.1, end_factor=1.0,
-                total_iters=warmup_steps),
-            torch.optim.lr_scheduler.CosineAnnealingLR(
-                opt, T_max=max(steps - warmup_steps, 1)),
-        ],
-        milestones=[warmup_steps])
+
+    def _lr_lambda(step):
+        # Linear warmup 0.1 -> 1.0 over warmup_steps, then cosine to 0.
+        if step < warmup_steps:
+            return 0.1 + 0.9 * step / max(1, warmup_steps)
+        prog = min(1.0, (step - warmup_steps) / max(1, steps - warmup_steps))
+        return 0.5 * (1.0 + math.cos(math.pi * prog))
+
+    class _Scheds:
+        def __init__(self, optimizers):
+            self._scheds = [torch.optim.lr_scheduler.LambdaLR(o, _lr_lambda)
+                            for o in optimizers]
+
+        def step(self):
+            for s in self._scheds:
+                s.step()
+
+        def get_last_lr(self):
+            return self._scheds[0].get_last_lr()
+
+    sched = _Scheds(opts)
+
+    def _zero_grad():
+        for _o in opts:
+            _o.zero_grad(set_to_none=True)
+
+    def _step_opt():
+        for _o in opts:
+            _o.step()
 
     # Before-loss, so "it trains" is a measurement and not a claim.
     model.eval()
@@ -899,7 +928,7 @@ def _main_inner():
             reset_phantom_gate(phantom)
             loss = _supervised_loss(model, ids, labels, mask)
             if not torch.isfinite(loss):
-                opt.zero_grad(set_to_none=True)
+                _zero_grad()
                 # Reset ArchD state so a NaN batch does not poison later steps.
                 for _b in (ARCHD_BRANCHES or []):
                     for _m in (_b.mlp.fc1, _b.mlp.fc2):
@@ -919,13 +948,13 @@ def _main_inner():
             if (i // args.batch + 1) % args.grad_accum == 0:
                 gnorm = float(torch.nn.utils.clip_grad_norm_(params, 1.0))
                 if not math.isfinite(gnorm):
-                    opt.zero_grad(set_to_none=True)
+                    _zero_grad()
                     log(f"  [nan] non-finite grad norm; skipping step")
                 else:
                     last_gnorm = gnorm
-                    opt.step()
+                    _step_opt()
                     sched.step()
-                    opt.zero_grad(set_to_none=True)
+                    _zero_grad()
             total += loss.item()
             seen += 1
             step_count += 1
