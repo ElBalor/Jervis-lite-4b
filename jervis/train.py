@@ -668,6 +668,15 @@ def _main_inner():
             model, d_model=_hs, n_heads=n_heads, n_kv_heads=kv,
             num_upper_layers=args.complex_graft,
             memory_window=args.memory_window or None)
+        # The Elbalor gate neuron defaults to self-intervention (a second
+        # complex projection + activation per forward). During training
+        # that doubles activation memory and OOMs the 4B model on a
+        # 14 GB GPU. Turn it off for training; C_do is filled by
+        # record_intervention.
+        for _layer in adapters:
+            _core = getattr(getattr(_layer.adapter, 'neuron', None), 'core', None)
+            if _core is not None:
+                _core.do_self_intervention = False
         log(f"[complex-graft] {len(adapters)} layers · {n_heads} heads / "
             f"{kv} kv heads · complex GQA + Elbàlor neuron")
 
