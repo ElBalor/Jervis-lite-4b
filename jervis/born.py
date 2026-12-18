@@ -30,6 +30,8 @@ __all__ = ["BornReadout", "GraftedBornHead", "born_logits",
 
 def born_logits(r, i, eps=1e-6):
     """``log(r^2 + i^2 + eps)`` — the log-probability shape of a Born readout."""
+    r = r.float()
+    i = i.float()
     return torch.log(r * r + i * i + eps)
 
 
@@ -112,7 +114,7 @@ class GraftedBornHead(nn.Module):
         # exactly identity *and* its gradient stays finite -- dividing by a
         # tiny std would instead blow the gradient up on step one.
         z = z / (z.abs().mean(dim=-1, keepdim=True) + 1.0)
-        return base + self.alpha * z
+        return (base + self.alpha * z).to(base.dtype)
 
     def born_probabilities(self, hidden):
         r, i = self._psi(hidden)

@@ -789,8 +789,17 @@ def _main_inner():
     log(f"[data] {len(rows)} examples total · "
           f"{len(train_rows)} train / {len(val_rows)} val")
     steps = math.ceil(len(rows) / args.batch) * args.epochs
-    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=args.lr,
-                                                total_steps=max(steps, 1))
+    warmup_steps = max(1, int(0.1 * max(steps, 1)))
+    sched = torch.optim.lr_scheduler.SequentialLR(
+        opt,
+        schedulers=[
+            torch.optim.lr_scheduler.LinearLR(
+                opt, start_factor=0.1, end_factor=1.0,
+                total_iters=warmup_steps),
+            torch.optim.lr_scheduler.CosineAnnealingLR(
+                opt, T_max=max(steps - warmup_steps, 1)),
+        ],
+        milestones=[warmup_steps])
 
     # Before-loss, so "it trains" is a measurement and not a claim.
     model.eval()
@@ -825,13 +834,25 @@ def _main_inner():
             # A carried fast state would leak the previous batch into this one.
             reset_phantom_gate(phantom)
             loss = _supervised_loss(model, ids, labels, mask)
+            if not torch.isfinite(loss):
+                opt.zero_grad(set_to_none=True)
+                log(f"  [nan] non-finite loss at batch {seen+1}; skipping")
+                seen += 1
+                step_count += 1
+                if step_count >= step_budget:
+                    break
+                continue
             (loss / args.grad_accum).backward()
             if (i // args.batch + 1) % args.grad_accum == 0:
                 gnorm = float(torch.nn.utils.clip_grad_norm_(params, 1.0))
-                last_gnorm = gnorm
-                opt.step()
-                sched.step()
-                opt.zero_grad(set_to_none=True)
+                if not math.isfinite(gnorm):
+                    opt.zero_grad(set_to_none=True)
+                    log(f"  [nan] non-finite grad norm; skipping step")
+                else:
+                    last_gnorm = gnorm
+                    opt.step()
+                    sched.step()
+                    opt.zero_grad(set_to_none=True)
             total += loss.item()
             seen += 1
             step_count += 1
