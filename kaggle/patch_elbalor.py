@@ -7,12 +7,14 @@ Run this in a notebook cell before training:
 It makes ArchD safe under half precision (fp16/bf16) by:
   * casting the complex core input to float32 complex (never complex half),
   * keeping C_proj_in / C_proj_out / heads in float32,
+  * keeping ALL state buffers (thermal_mag, C_real, C_do_*, etc.) in float32,
   * dropping the host-dtype cast in the graft helper.
 Idempotent: safe to run more than once.
 """
 from __future__ import annotations
 
 import pathlib
+import re
 
 _ROBUST_Z = "z = (torch.complex(x.real.float(), x.imag.float()) if x.is_complex() else torch.complex(x.float(), torch.zeros_like(x, dtype=torch.float32))) @ self.weight.to(torch.complex64).t() + self.bias.to(torch.complex64)"
 _ROBUST_ZDO = "z_do = (torch.complex(x_do.real.float(), x_do.imag.float()) if x_do.is_complex() else torch.complex(x_do.float(), torch.zeros_like(x_do, dtype=torch.float32))) @ self.weight.to(torch.complex64).t() + self.bias.to(torch.complex64)"
@@ -33,18 +35,26 @@ for _old in ("z_do = x_do @ self.weight.t() + self.bias",
              "z_do = x_do.to(self.weight.dtype) @ self.weight.t() + self.bias"):
     if _old in _ad_src:
         _ad_src = _ad_src.replace(_old, _ROBUST_ZDO)
-if "def _apply(self, fn, recurse=True):" not in _ad_src:
-    anchor = "        self._pending_mag = None\n"
-    method = (anchor +
-              "\n    def _apply(self, fn, recurse=True):\n"
-              "        out = super()._apply(fn, recurse)\n"
-              "        for _m in (getattr(self, \"C_proj_in\", None),\n"
-              "                    getattr(self, \"C_proj_out\", None)):\n"
-              "            if _m is not None:\n"
-              "                _m.to(torch.float32)\n"
-              "        return out\n")
-    assert anchor in _ad_src, "anchor not found in architecture_d.py"
-    _ad_src = _ad_src.replace(anchor, method, 1)
+
+_ENHANCED_APPLY = (
+    "    def _apply(self, fn, recurse=True):\n"
+    "        out = super()._apply(fn, recurse)\n"
+    "        # Keep C_proj linears AND all state buffers in float32: host dtype\n"
+    "        # (half) would break precision and cause NaN.\n"
+    "        for _m in (getattr(self, \"C_proj_in\", None),\n"
+    "                    getattr(self, \"C_proj_out\", None)):\n"
+    "            if _m is not None:\n"
+    "                _m.to(torch.float32)\n"
+    "        for _name, _buf in list(self._buffers.items()):\n"
+    "            if torch.is_floating_point(_buf):\n"
+    "                self._buffers[_name] = _buf.to(torch.float32)\n"
+    "        return out\n"
+)
+# Remove any existing _apply method, then insert the enhanced one.
+_ad_src = re.sub(r"    def _apply\(self, fn, recurse=True\):\n(?:        .*\n)*?        return out\n", "", _ad_src, count=1)
+anchor = "        self._pending_mag = None\n"
+assert anchor in _ad_src, "anchor not found in architecture_d.py"
+_ad_src = _ad_src.replace(anchor, anchor + "\n" + _ENHANCED_APPLY, 1)
 _ad_path.write_text(_ad_src, encoding="utf-8")
 print("patched", _ad_path)
 
@@ -69,17 +79,20 @@ _new2 = ("        if self.task_bias_mode == \"fixed\":\n"
          "        return self.heads[0](h).to(in_dtype)")
 if _old2 in _em_src:
     _em_src = _em_src.replace(_old2, _new2)
-if "def _apply(self, fn, recurse=True):" not in _em_src:
-    anchor = "class ArchD_MLP(nn.Module):\n    def __init__"
-    method = ("class ArchD_MLP(nn.Module):\n"
-             "    def _apply(self, fn, recurse=True):\n"
-             "        out = super()._apply(fn, recurse)\n"
-             "        for _h in getattr(self, \"heads\", []):\n"
-             "            _h.to(torch.float32)\n"
-             "        return out\n\n"
-             "    def __init__")
-    assert anchor in _em_src, "anchor not found in model.py"
-    _em_src = _em_src.replace(anchor, method, 1)
+# Ensure ArchD_MLP._apply pins heads AND buffers (float32).
+_em_src = re.sub(r"    def _apply\(self, fn, recurse=True\):\n(?:        .*\n)*?        return out\n", "", _em_src, count=1)
+anchor = "class ArchD_MLP(nn.Module):\n"
+assert anchor in _em_src
+_method = ("class ArchD_MLP(nn.Module):\n"
+           "    def _apply(self, fn, recurse=True):\n"
+           "        out = super()._apply(fn, recurse)\n"
+           "        for _h in getattr(self, \"heads\", []):\n"
+           "            _h.to(torch.float32)\n"
+           "        for _name, _buf in list(self._buffers.items()):\n"
+           "            if torch.is_floating_point(_buf):\n"
+           "                self._buffers[_name] = _buf.to(torch.float32)\n"
+           "        return out\n\n")
+_em_src = _em_src.replace(anchor, _method, 1)
 _em_path.write_text(_em_src, encoding="utf-8")
 print("patched", _em_path)
 

@@ -334,8 +334,8 @@ def _supervised_loss(model, ids, labels, mask):
                     _do[:, 0] = _do[:, 0] + 2.0
                     for _b in ARCHD_BRANCHES:
                         try:
-                            _dev = next(_b.fc1.parameters()).device
-                            _b.fc1.record_intervention(_obs.to(_dev), _do.to(_dev), feature=0)
+                            _dev = next(_b.mlp.fc1.parameters()).device
+                            _b.mlp.fc1.record_intervention(_obs.to(_dev), _do.to(_dev), feature=0)
                         except Exception:  # noqa: BLE001
                             pass
         except Exception:  # noqa: BLE001
@@ -860,6 +860,12 @@ def _main_inner():
             loss = _supervised_loss(model, ids, labels, mask)
             if not torch.isfinite(loss):
                 opt.zero_grad(set_to_none=True)
+                # Reset ArchD state so a NaN batch does not poison later steps.
+                for _b in (ARCHD_BRANCHES or []):
+                    for _m in (_b.mlp.fc1, _b.mlp.fc2):
+                        for _name, _buf in list(getattr(_m, "_buffers", {}).items()):
+                            if torch.is_floating_point(_buf):
+                                _buf.zero_()
                 log(f"  [nan] non-finite loss at batch {seen+1}; skipping")
                 seen += 1
                 step_count += 1
