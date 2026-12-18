@@ -649,8 +649,8 @@ def _main_inner():
         # The Elbalor gate neuron defaults to self-intervention (a second
         # complex projection + activation per forward). During training
         # that doubles activation memory and OOMs the 4B model on a
-        # 14 GB GPU. Turn it off for training; C_do is filled by
-        # record_intervention.
+        # 14 GB GPU. Turn it off for training; C_do is filled by the
+        # neuron's own forward-time counterfactual (elbalor-neuron >= 0.2.14).
         for _layer in adapters:
             _core = getattr(getattr(_layer.adapter, 'neuron', None), 'core', None)
             if _core is not None:
