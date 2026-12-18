@@ -5,7 +5,7 @@ Run this in a notebook cell before training:
     !python /kaggle/working/Jervis-lite-4b/kaggle/patch_elbalor.py
 
 It makes ArchD safe under half precision (fp16/bf16) by:
-  * casting the complex core input to float32,
+  * casting the complex core input to float32 complex (never complex half),
   * keeping C_proj_in / C_proj_out / heads in float32,
   * dropping the host-dtype cast in the graft helper.
 Idempotent: safe to run more than once.
@@ -13,7 +13,23 @@ Idempotent: safe to run more than once.
 from __future__ import annotations
 
 import pathlib
-import re
+
+_ROBUST_Z = (
+    "        if x.is_complex():\n"
+    "            x = torch.complex(x.real.float(), x.imag.float())\n"
+    "        else:\n"
+    "            x = torch.complex(x.float(),\n"
+    "                              torch.zeros_like(x, dtype=torch.float32))\n"
+    "        z = x @ self.weight.to(torch.complex64).t() + self.bias.to(torch.complex64)"
+)
+_ROBUST_ZDO = (
+    "                    if x_do.is_complex():\n"
+    "                        x_do = torch.complex(x_do.real.float(), x_do.imag.float())\n"
+    "                    else:\n"
+    "                        x_do = torch.complex(x_do.float(),\n"
+    "                                            torch.zeros_like(x_do, dtype=torch.float32))\n"
+    "                    z_do = x_do @ self.weight.to(torch.complex64).t() + self.bias.to(torch.complex64)"
+)
 
 try:
     import elbalor.architecture_d as _ad
@@ -22,17 +38,16 @@ except Exception as exc:  # noqa: BLE001
     raise SystemExit(f"elbalor not installed: {exc}")
 
 _ad_src = _ad_path.read_text(encoding="utf-8")
-# base projection
-_ad_src = _ad_src.replace(
-    "z = x @ self.weight.t() + self.bias",
-    "z = x.to(self.weight.dtype) @ self.weight.t() + self.bias")
-_ad_src = _ad_src.replace(
-    "z = x @ self.weight.t().to(x.dtype) + self.bias.to(x.dtype)",
-    "z = x.to(self.weight.dtype) @ self.weight.t() + self.bias")
-# intervention path
-_ad_src = _ad_src.replace(
-    "                    z_do = x_do @ self.weight.t() + self.bias",
-    "                    z_do = x_do.to(self.weight.dtype) @ self.weight.t() + self.bias")
+# Collapse any prior variant to the robust form.
+for _old in ("z = x @ self.weight.t() + self.bias",
+             "z = x.to(self.weight.dtype) @ self.weight.t() + self.bias",
+             "z = x @ self.weight.t().to(x.dtype) + self.bias.to(x.dtype)"):
+    if _old in _ad_src:
+        _ad_src = _ad_src.replace(_old, _ROBUST_Z)
+for _old in ("                    z_do = x_do @ self.weight.t() + self.bias",
+             "                    z_do = x_do.to(self.weight.dtype) @ self.weight.t() + self.bias"):
+    if _old in _ad_src:
+        _ad_src = _ad_src.replace(_old, _ROBUST_ZDO)
 # _apply override (pin C_proj linears to float32)
 if "def _apply(self, fn, recurse=True):" not in _ad_src:
     anchor = "        self._pending_mag = None\n"
@@ -78,7 +93,8 @@ if "def _apply(self, fn, recurse=True):" not in _em_src:
              "        out = super()._apply(fn, recurse)\n"
              "        for _h in getattr(self, \"heads\", []):\n"
              "            _h.to(torch.float32)\n"
-             "        return out\n\n    def __init__")
+             "        return out\n\n"
+             "    def __init__")
     assert anchor in _em_src, "anchor not found in model.py"
     _em_src = _em_src.replace(anchor, method, 1)
 _em_path.write_text(_em_src, encoding="utf-8")
