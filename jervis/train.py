@@ -108,6 +108,11 @@ try:
                  "z = x @ self.weight.t().to(x.dtype) + self.bias.to(x.dtype)"):
         if _old in _src:
             _src = _src.replace(_old, _new)
+    # Also patch the intervention path if present.
+    _old_do = "                    z_do = x_do @ self.weight.t() + self.bias"
+    _new_do = "                    z_do = x_do.to(self.weight.dtype) @ self.weight.t() + self.bias"
+    if _old_do in _src:
+        _src = _src.replace(_old_do, _new_do)
     open(_p, "w", encoding="utf-8").write(_src)
 except Exception:  # noqa: BLE001
     pass
@@ -130,6 +135,44 @@ try:
     if _old2 in _src:
         _src = _src.replace(_old2, _new2)
     open(_p, "w", encoding="utf-8").write(_src)
+except Exception:  # noqa: BLE001
+    pass
+# Patch graft.py so ArchD is not cast to the host (half) dtype.
+try:
+    import elbalor.graft as _gf_mod
+    _p = _gf_mod.__file__
+    _src = open(_p, encoding="utf-8").read()
+    _old = ("        if anchor is not None:\n"
+            "            branch.to(device=anchor.device)\n"
+            "            if anchor.is_floating_point():\n"
+            "                branch.to(dtype=anchor.dtype)\n")
+    _new = ("        if anchor is not None:\n"
+            "            branch.to(device=anchor.device)\n")
+    if _old in _src:
+        _src = _src.replace(_old, _new)
+    open(_p, "w", encoding="utf-8").write(_src)
+except Exception:  # noqa: BLE001
+    pass
+# Runtime guard: pin ArchD real submodules to float32 even if a cast slipped.
+try:
+    import torch as _t
+    import elbalor.architecture_d as _ad
+    import elbalor.model as _em
+    _orig_ad_apply = _ad.ArchD_STDP_Linear._apply
+    def _ad_apply(self, fn, recurse=True):
+        out = _orig_ad_apply(self, fn, recurse)
+        for _m in (getattr(self, "C_proj_in", None),
+                   getattr(self, "C_proj_out", None)):
+            if _m is not None:
+                _m.to(torch.float32)
+        return out
+    _ad.ArchD_STDP_Linear._apply = _ad_apply
+    def _em_apply(self, fn, recurse=True):
+        out = _t.nn.Module._apply(self, fn, recurse)
+        for _h in getattr(self, "heads", []):
+            _h.to(torch.float32)
+        return out
+    _em.ArchD_MLP._apply = _em_apply
 except Exception:  # noqa: BLE001
     pass
 

@@ -27,6 +27,81 @@ from .persona import SYSTEM_PROMPT, IDENTITY, sanitize, identity_answer, \
 # read it, so there is no chance of training one checkpoint and serving another.
 BACKBONE_ID = "Qwen/Qwen3-VL-4B-Instruct"
 
+# Runtime guards so elbalor's ArchD survives half precision on a fresh install.
+try:
+    import elbalor.architecture_d as _ad_mod
+    _p = _ad_mod.__file__
+    _src = open(_p, encoding="utf-8").read()
+    _new = "z = x.to(self.weight.dtype) @ self.weight.t() + self.bias"
+    for _old in ("z = x @ self.weight.t() + self.bias",
+                 "z = x @ self.weight.t().to(x.dtype) + self.bias.to(x.dtype)"):
+        if _old in _src:
+            _src = _src.replace(_old, _new)
+    _old_do = "                    z_do = x_do @ self.weight.t() + self.bias"
+    _new_do = "                    z_do = x_do.to(self.weight.dtype) @ self.weight.t() + self.bias"
+    if _old_do in _src:
+        _src = _src.replace(_old_do, _new_do)
+    open(_p, "w", encoding="utf-8").write(_src)
+except Exception:  # noqa: BLE001
+    pass
+try:
+    import elbalor.model as _em_mod
+    _p = _em_mod.__file__
+    _src = open(_p, encoding="utf-8").read()
+    _old = "    def forward(self, x, task_idx=0):\n        x = torch.complex(x, torch.zeros_like(x))\n"
+    _new = ("    def forward(self, x, task_idx=0):\n"
+            "        in_dtype = x.dtype\n"
+            "        x = torch.complex(x.float(), torch.zeros_like(x, dtype=torch.float32))\n")
+    if _old in _src:
+        _src = _src.replace(_old, _new)
+    _old2 = ("        if self.task_bias_mode == \"fixed\":\n"
+             "            return self.heads[task_idx](h)\n"
+             "        return self.heads[0](h)")
+    _new2 = ("        if self.task_bias_mode == \"fixed\":\n"
+             "            return self.heads[task_idx](h).to(in_dtype)\n"
+             "        return self.heads[0](h).to(in_dtype)")
+    if _old2 in _src:
+        _src = _src.replace(_old2, _new2)
+    open(_p, "w", encoding="utf-8").write(_src)
+except Exception:  # noqa: BLE001
+    pass
+try:
+    import elbalor.graft as _gf_mod
+    _p = _gf_mod.__file__
+    _src = open(_p, encoding="utf-8").read()
+    _old = ("        if anchor is not None:\n"
+            "            branch.to(device=anchor.device)\n"
+            "            if anchor.is_floating_point():\n"
+            "                branch.to(dtype=anchor.dtype)\n")
+    _new = ("        if anchor is not None:\n"
+            "            branch.to(device=anchor.device)\n")
+    if _old in _src:
+        _src = _src.replace(_old, _new)
+    open(_p, "w", encoding="utf-8").write(_src)
+except Exception:  # noqa: BLE001
+    pass
+try:
+    import torch as _t
+    import elbalor.architecture_d as _ad
+    import elbalor.model as _em
+    _orig_ad = _ad.ArchD_STDP_Linear._apply
+    def _ad_apply(self, fn, recurse=True):
+        out = _orig_ad(self, fn, recurse)
+        for _m in (getattr(self, "C_proj_in", None),
+                   getattr(self, "C_proj_out", None)):
+            if _m is not None:
+                _m.to(torch.float32)
+        return out
+    _ad.ArchD_STDP_Linear._apply = _ad_apply
+    def _em_apply(self, fn, recurse=True):
+        out = _t.nn.Module._apply(self, fn, recurse)
+        for _h in getattr(self, "heads", []):
+            _h.to(torch.float32)
+        return out
+    _em.ArchD_MLP._apply = _em_apply
+except Exception:  # noqa: BLE001
+    pass
+
 _DATA = pathlib.Path(__file__).resolve().parent.parent / "data" / "jervis_sft.jsonl"
 
 
