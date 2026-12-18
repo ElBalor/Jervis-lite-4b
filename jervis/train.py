@@ -324,7 +324,8 @@ def _supervised_loss(model, ids, labels, mask):
     if int(sel.sum()) == 0:
         return hidden.sum() * 0.0
     lm_head = model.lm_head
-    sel_hidden = shift_hidden[sel].to(lm_head.weight.device)
+    lm_dev = next(lm_head.parameters()).device
+    sel_hidden = shift_hidden[sel].to(lm_dev)
     logits = lm_head(sel_hidden)
     return F.cross_entropy(logits.float(),
                           shift_labels[sel].to(logits.device))
