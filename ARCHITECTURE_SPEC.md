@@ -328,3 +328,49 @@ All five install with one pip line. The Kaggle/Colab notebooks and pyproject pin
 
 - pip install only: the five packages above, `transformers>=4.44,<5`, accelerate, peft, safetensors, bitsandbytes.
 - The notebooks clone the repo fresh, so they always run the latest `main`.
+
+## 13. Forward-time counterfactual in the neuron (`elbalor-neuron` 0.2.14)
+
+This section corrects section 11/12 on one point: C_do must not come from an
+external `record_intervention` probe in `train.py`.
+
+### 13.1 What changed in the neuron
+
+- `ArchD_STDP_Linear.forward()` now runs Pearl rung 3 on its own activation on
+  every learning forward (training, or eval when `inference_learning` is on):
+  1. Abduction: `U = y_obs - f_obs(a_obs)` from `C_obs`.
+  2. Action: `do(feature = value)` on the most active unit (`counterfactual_value`, default 0.0).
+  3. Prediction: `y_cf = f_do(a_do) + U` from `C_do`.
+- The counterfactual error `y_cf - y_hat_obs` is written into `C_do` (unit-norm
+  rank-1 step through `_update_C_do`). `C_struct` follows through the automatic
+  domain commit (`auto_commit_domain`, default on).
+- Leaky belief override: when the relative error
+  `|y_cf - y_hat_obs| / |y_hat_obs|` passes `counterfactual_override_threshold`
+  (default 0.5), the strongest belief row of `C_do` is set to the measured
+  counterfactual direction, bounded by `C_cap`.
+- Cost: only the small memory subspace (`C_proj_in`, two `(N, small_dim)` reads,
+  `C_proj_out`) and no autograd graph. No second full-width projection, so
+  activation memory stays flat (the self-intervention path that OOMed the 4B
+  model is still off).
+- Knobs: `auto_counterfactual=True` (default), `counterfactual_value=0.0`,
+  `counterfactual_override_threshold=0.5`. `ElbalorNeuron.forward()` inherits
+  this through the core, so any host model gets it from pip alone.
+- Tests: `tests/test_causal_rungs.py` (forward writes C_do, off keeps it zero,
+  override bounded by C_cap, neuron wrapper forward writes C_do). Control tests
+  that expect C_do = 0 with the interventional path off now also pass
+  `auto_counterfactual=False`. Full suite: 139 passed.
+
+### 13.2 What changed in Jervis
+
+- `jervis/train.py`: removed the fake `record_intervention` block (`_do[:, 0] +=
+  2.0` on 32 hidden states) and the manual `commit_domain` loop. The neuron
+  forward now does both.
+- Pins: `elbalor-neuron>=0.2.14` in `pyproject.toml` and the Kaggle notebook
+  `kaggle/JERVIS_LITE_4B_KAGGLE.ipynb`.
+
+### 13.3 Release
+
+- PyPI `elbalor-neuron 0.2.14` (wheel + sdist). Source: commit `1f74bec` on
+  `ElBalor/elbalor-neuron` main.
+- Any model: `pip install "elbalor-neuron>=0.2.14"` and the forward-time
+  counterfactual and belief write run inside the neuron with no patch script.

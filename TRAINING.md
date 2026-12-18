@@ -197,3 +197,19 @@ the sections above; this is the record of what broke and what fixed it.
 
 `--load-in-4bit` stays off: NecroGraft copies `nn.Linear` weights and
 quantized layers do not survive that copy.
+
+## Forward-time counterfactual in the neuron (2026-12-18, later)
+
+Full detail is in `ARCHITECTURE_SPEC.md` section 13. Appended, nothing above
+is removed.
+
+4. **C_do came from a fake probe.** The earlier fix filled C_do from
+   `train.py` with `record_intervention` on a fixed shift (`_do[:, 0] += 2.0`).
+   The forward pass of the neuron did not run rung 3 at all. Fixed in
+   `elbalor-neuron 0.2.14`: `ArchD_STDP_Linear.forward()` now abducts, applies
+   `do`, predicts with C_do and writes the counterfactual error into C_do
+   (plus a leaky belief-row override on large error). It uses only the small
+   memory subspace, so memory stays flat; the self-intervention path stays off.
+5. **Jervis pins.** `elbalor-neuron>=0.2.14` in `pyproject.toml` and the Kaggle
+   notebook. The fake probe block is removed from `jervis/train.py`. The next
+   text-only Jervis 4B training gets it from plain pip install.

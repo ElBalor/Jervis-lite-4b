@@ -324,31 +324,9 @@ def _supervised_loss(model, ids, labels, mask):
                                labels[:, 1:].reshape(-1), ignore_index=-100)
     _out = base(input_ids=ids, attention_mask=mask)
     hidden = _out.last_hidden_state
-    # Populate ArchD causal rungs (C_do) from real hidden states, so the
-    # causal memory fills during training instead of staying zero.
-    if getattr(model, "training", False) and ARCHD_BRANCHES and hidden is not None:
-        try:
-            with torch.no_grad():
-                _h = hidden.detach().reshape(-1, hidden.shape[-1]).float()[:32]
-                if _h.shape[0] > 1:
-                    _obs = _h
-                    _do = _h.clone()
-                    _do[:, 0] = _do[:, 0] + 2.0
-                    for _b in ARCHD_BRANCHES:
-                        try:
-                            _dev = next(_b.mlp.fc1.parameters()).device
-                            _b.mlp.fc1.record_intervention(_obs.to(_dev), _do.to(_dev), feature=0)
-                        except Exception:  # noqa: BLE001
-                            pass
-                # Commit domain so C_struct fills from C_do.
-                for _b in (ARCHD_BRANCHES or []):
-                    try:
-                        _b.mlp.fc1.commit_domain()
-                        _b.mlp.fc2.commit_domain()
-                    except Exception:  # noqa: BLE001
-                        pass
-        except Exception:  # noqa: BLE001
-            pass
+    # Causal rungs now fill inside the neuron's own forward: the Elbàlor
+    # cores and the ArchD branches run the forward-time counterfactual
+    # (elbalor-neuron >= 0.2.14). No external record_intervention probe.
     shift_hidden = hidden[:, :-1]
     shift_labels = labels[:, 1:].to(hidden.device)
     sel = shift_labels != -100
