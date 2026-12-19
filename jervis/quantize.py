@@ -63,8 +63,8 @@ def quantize_folder(src, dst, bits=4):
             "Run this on Colab (T4 is enough) or any CUDA machine; the "
             "full-precision merged/ folder deploys as-is everywhere else.")
     try:
-        from transformers import (AutoModelForCausalLM, AutoTokenizer,
-                                  BitsAndBytesConfig)
+        from transformers import (AutoModelForCausalLM, AutoModelForImageTextToText,
+                                  AutoTokenizer, BitsAndBytesConfig)
     except Exception as exc:  # noqa: BLE001
         raise RuntimeError(f"transformers unavailable: {exc}") from exc
     try:
@@ -82,7 +82,18 @@ def quantize_folder(src, dst, bits=4):
         load_in_4bit=(bits == 4), load_in_8bit=(bits == 8),
         bnb_4bit_quant_type="nf4",
         bnb_4bit_compute_dtype=torch.float16)
-    model = AutoModelForCausalLM.from_pretrained(
+    # VL checkpoints (Qwen3-VL) cannot load as causal LMs. Detect from
+    # the saved config so a merged VL folder quantizes with the right class.
+    _is_vl = "vl" in str(src).lower() or "vision" in str(src).lower()
+    try:
+        _cfg = json.loads((src / "config.json").read_text(encoding="utf-8"))
+        _mt = str(_cfg.get("model_type", "")).lower()
+        _archs = " ".join(str(x).lower() for x in _cfg.get("architectures", []))
+        _is_vl = _is_vl or "vl" in _mt or "vision" in _mt or "vl" in _archs or "vision" in _archs
+    except Exception:  # noqa: BLE001
+        pass
+    _ModelCls = AutoModelForImageTextToText if _is_vl else AutoModelForCausalLM
+    model = _ModelCls.from_pretrained(
         str(src), quantization_config=cfg, device_map={"": 0},
         torch_dtype=torch.float16)
     model.save_pretrained(str(dst), safe_serialization=True)

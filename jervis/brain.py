@@ -478,7 +478,21 @@ class HFBrain:
         # Vision-language backbone? The VL variant ships its own processor
         # (image + text). Detect from the id/path; fall back to the text
         # loader otherwise so older checkpoints still load.
-        _is_vl = "vl" in str(model_path).lower() or "vision" in str(model_path).lower()
+        _path_str = str(model_path).lower()
+        _is_vl = "vl" in _path_str or "vision" in _path_str
+        # Merged folders do not keep "vl" in their path, so also inspect the
+        # saved config. Qwen3-VL configs report model_type "qwen3_vl".
+        if not _is_vl:
+            try:
+                _cfg_path = pathlib.Path(str(model_path)) / "config.json"
+                if _cfg_path.is_file():
+                    _cfg = json.loads(_cfg_path.read_text(encoding="utf-8"))
+                    _mt = str(_cfg.get("model_type", "")).lower()
+                    _archs = " ".join(str(x).lower() for x in _cfg.get("architectures", []))
+                    _is_vl = ("vl" in _mt or "vision" in _mt
+                              or "vl" in _archs or "vision" in _archs)
+            except Exception:  # noqa: BLE001 - fall back to text loader
+                pass
         if _is_vl:
             from transformers import AutoModelForImageTextToText, AutoProcessor
             _ModelCls = AutoModelForImageTextToText
