@@ -374,3 +374,18 @@ external `record_intervention` probe in `train.py`.
   `ElBalor/elbalor-neuron` main.
 - Any model: `pip install "elbalor-neuron>=0.2.14"` and the forward-time
   counterfactual and belief write run inside the neuron with no patch script.
+
+## 14. Multi-GPU optimizer fix (2026-12-20)
+
+- Symptom: 2xT4 Kaggle run with `--multi-gpu` crashed at batch 330 of epoch 1
+  with `torch.AcceleratorError: CUDA error: an illegal memory access`, stack
+  in `bitsandbytes` `PagedAdamW8bit.sync_gpu()`.
+- Cause: `device_map="auto"` can place the trainable graft layers on a GPU
+  other than the current CUDA device. `PagedAdamW8bit` uses unified-memory
+  paging, and its `sync_gpu()` calls `torch.cuda.synchronize()` with no
+  device argument. It therefore syncs the wrong GPU and leaves paged tensor
+  operations racing, which surfaces later as an illegal address.
+- Fix: `jervis/train.py` now uses unpaged `bitsandbytes.optim.AdamW8bit` for
+  real parameters. Complex parameters remain on `torch.optim.AdamW`.
+- This keeps the 8-bit memory saving and removes the paging race. The log
+  line is now `[optim] AdamW8bit (8-bit states, paging disabled)`.

@@ -213,3 +213,14 @@ is removed.
 5. **Jervis pins.** `elbalor-neuron>=0.2.14` in `pyproject.toml` and the Kaggle
    notebook. The fake probe block is removed from `jervis/train.py`. The next
    text-only Jervis 4B training gets it from plain pip install.
+
+## Multi-GPU optimizer crash (2026-12-20, appended)
+
+6. **CUDA illegal memory access at optimizer step.** The 2xT4 Kaggle run with
+   `--multi-gpu` and `device_map="auto"` crashed at batch 330, step 55, inside
+   `bitsandbytes` `PagedAdamW8bit.sync_gpu()`. `sync_gpu()` calls
+   `torch.cuda.synchronize()` without a device argument, so it does not wait
+   for trainable layers placed on the non-current GPU. The paged-tensor race
+   ends in `cudaErrorIllegalAddress`. Fixed by using unpaged `AdamW8bit` for
+   real parameters in `jervis/train.py`; complex parameters stay on
+   `torch.optim.AdamW`. Same 8-bit state saving, no paging race.

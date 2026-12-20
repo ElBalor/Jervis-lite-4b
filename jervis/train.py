@@ -804,15 +804,17 @@ def _main_inner():
     opt = None
     if torch.cuda.is_available() and real_params:
         try:
-            # 8-bit paged AdamW keeps two states per param in 1 byte instead of
-            # 4, and pages them to CPU on spikes. On a 14.5 GB T4 the fp32
-            # AdamW states for ~300M trainable params filled the GPU during
-            # the first opt.step(); this keeps the same algorithm with ~1/4
-            # the state memory.
+            # 8-bit AdamW keeps two states per param in 1 byte instead of 4.
+            # Earlier runs used PagedAdamW8bit, which uses unified-memory
+            # paging. Its sync_gpu() calls torch.cuda.synchronize() with no
+            # device argument, so when device_map="auto" puts trainable
+            # layers on a GPU other than the current one, paging races and
+            # can raise "CUDA error: an illegal memory access". Use the
+            # unpaged 8-bit optimizer: same state saving, no paging race.
             import bitsandbytes as _bnb
-            opt = _bnb.optim.PagedAdamW8bit(real_params, lr=args.lr,
-                                            weight_decay=0.0)
-            log("[optim] PagedAdamW8bit (8-bit states, paged to CPU)")
+            opt = _bnb.optim.AdamW8bit(real_params, lr=args.lr,
+                                       weight_decay=0.0)
+            log("[optim] AdamW8bit (8-bit states, paging disabled)")
         except Exception as _exc:  # noqa: BLE001
             opt = None
             log(f"[optim] 8-bit AdamW unavailable ({type(_exc).__name__}: "
