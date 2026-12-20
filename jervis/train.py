@@ -583,10 +583,15 @@ def _main_inner():
         else:
             model = _ModelCls.from_pretrained(
                 args.model, torch_dtype=dtype, **kwargs).to(device)
-    # The first layers are frozen, so checkpointing needs inputs that carry a
-    # graph or it has nothing to recompute from.
-    model.enable_input_require_grads()
-    model.gradient_checkpointing_enable()
+    # Qwen3-VL in transformers 4.57 ignores gradient_checkpointing in its
+    # text decoder loop. Calling enable_input_require_grads() on top of that
+    # forced autograd to keep a graph through every frozen layer: all 36
+    # layers stored their activations and the 4B run OOMed the 14.56 GiB T4
+    # in backward. The graft only touches the top 6 layers, so layers below
+    # the first trainable graft carry no trainable parameters and autograd
+    # already skips them when their input does not require grad. Do not
+    # force input grads or enable checkpointing here (its recompute would
+    # also run the diary-commit forward twice on models that do support it).
     model.config.use_cache = False
 
     _layers = _find_decoder_layers(model)
@@ -824,9 +829,14 @@ def _main_inner():
                                 weight_decay=0.0, foreach=False)
     opts = [opt]
     if complex_params:
-        opts.append(torch.optim.AdamW(complex_params, lr=args.lr,
-                                      weight_decay=0.0, foreach=False))
-        log(f"[optim] torch AdamW for {len(complex_params)} complex params")
+        # Complex64 AdamW states are complex64 too (16 bytes/param for the
+        # two moments). Keep them on CPU: ~1.3 GB of T4 VRAM saved on the
+        # 4B run and the same exact AdamW update.
+        from .optim import CPUOffloadAdamW
+        opts.append(CPUOffloadAdamW(complex_params, lr=args.lr,
+                                    weight_decay=0.0))
+        log(f"[optim] CPUOffloadAdamW for {len(complex_params)} complex params "
+            f"(states on CPU)")
     pairs = load_pairs(args.data, tok)
     for extra in args.extra_data:
         extra_pairs = load_pairs(extra, tok)
@@ -924,7 +934,11 @@ def _main_inner():
                 if step_count >= step_budget:
                     break
                 continue
+            loss_scalar = loss.item()
             (loss / args.grad_accum).backward()
+            # Drop the loss reference so the autograd graph (and its saved
+            # activations) is released before the next forward pass.
+            del loss
             if (i // args.batch + 1) % args.grad_accum == 0:
                 gnorm = float(torch.nn.utils.clip_grad_norm_(params, 1.0))
                 if not math.isfinite(gnorm):
@@ -935,7 +949,7 @@ def _main_inner():
                     _step_opt()
                     sched.step()
                     _zero_grad()
-            total += loss.item()
+            total += loss_scalar
             seen += 1
             step_count += 1
             if seen % 10 == 0 or seen == 1:

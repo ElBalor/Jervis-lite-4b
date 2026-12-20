@@ -224,3 +224,24 @@ is removed.
    ends in `cudaErrorIllegalAddress`. Fixed by using unpaged `AdamW8bit` for
    real parameters in `jervis/train.py`; complex parameters stay on
    `torch.optim.AdamW`. Same 8-bit state saving, no paging race.
+
+## T4 OOM at backward after unpaged optimizer switch (2026-12-20, appended)
+
+7. **CUDA OOM in backward at batch 2.** With unpaged `AdamW8bit`, the 2xT4
+   run OOMed trying to allocate 20 MiB at
+   `elbalor/activation.py` backward. Two causes:
+   - `model.enable_input_require_grads()` was called together with
+     `model.gradient_checkpointing_enable()`, but Qwen3-VL in transformers
+     4.57 ignores gradient checkpointing in its text decoder loop. Forcing
+     input grads made autograd keep a graph through all 36 frozen layers and
+     store every layer's activations. Removed both calls: only the top 6
+     grafted layers have trainable parameters, so frozen layers below them
+     build no graph.
+   - Complex parameters used `torch.optim.AdamW`, whose `exp_avg` and
+     `exp_avg_sq` are complex64: 16 bytes/param on GPU (~1.3 GB for the 24
+     complex params) at the first optimizer step. `jervis/optim.py` now has
+     `CPUOffloadAdamW`, which keeps the master weight and both moment states
+     on CPU and copies only param/grad on GPU. Its update matches
+     `torch.optim.AdamW` for complex64 and float32 (verified on CPU).
+   The training loop now drops the loss tensor right after backward so the
+   graph is released before the next forward.

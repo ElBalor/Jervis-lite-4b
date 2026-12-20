@@ -389,3 +389,29 @@ external `record_intervention` probe in `train.py`.
   real parameters. Complex parameters remain on `torch.optim.AdamW`.
 - This keeps the 8-bit memory saving and removes the paging race. The log
   line is now `[optim] AdamW8bit (8-bit states, paging disabled)`.
+
+## 15. T4 backward OOM after unpaged 8-bit AdamW (2026-12-20, appended)
+
+Section 14 replaced paged 8-bit AdamW (which spilled states to host memory)
+with unpaged `AdamW8bit`. The next 2xT4 run OOMed on a 20 MiB allocation in
+`elbalor/activation.py` backward at batch 2.
+
+- **Root cause 1 — frozen-layer activation graph.** `jervis/train.py` called
+  `model.enable_input_require_grads()` and `model.gradient_checkpointing_enable()`.
+  In transformers 4.57 `Qwen3VLTextModel.forward` does not call
+  `_gradient_checkpointing_func` at all, so checkpointing was a no-op while
+  forced input grads made autograd build and store activations through all 36
+  frozen decoder layers. Fix: removed both calls. Layers below the first
+  trainable graft (top 6) have no trainable parameters, so with inputs that do
+  not require grad autograd skips them.
+- **Root cause 2 — complex AdamW states on GPU.** `torch.optim.AdamW` on
+  complex64 parameters stores `exp_avg` and `exp_avg_sq` in complex64 (8 B
+  each), adding ~1.3 GB on GPU for the 78.6M complex parameters at the first
+  optimizer step. Fix: `jervis/optim.py::CPUOffloadAdamW` keeps the master
+  weight, `exp_avg`, and `exp_avg_sq` on CPU and updates through the real
+  view of the complex tensors (same as torch AdamW). CPU test against
+  `torch.optim.AdamW` gives max abs diff 6.0e-8 (complex64) and 1.2e-7
+  (float32) over 5 steps.
+- **Loop cleanup.** `loss` is deleted immediately after `.backward()`, which
+  also removes the AccumulateGrad stream-mismatch warning caused by the old
+  loss tensor staying alive into the next iteration.
