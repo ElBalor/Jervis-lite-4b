@@ -1,8 +1,8 @@
 """The agentic loop — for Jervis-lite 4B only.
 
-The 0.5B is a conversational model: it talks. The 4B is the agentic cut: it can
-decide that a turn needs a **tool**, that it needs to **think**, or that it can
-simply **reply**. That decision is the first thing it emits, in a small JSON
+Jervis-lite 4B is the agentic cut: it can decide that a turn needs a **tool**,
+that it needs to **think**, or that it can simply **reply**. That decision is
+the first thing it emits, in a small JSON
 envelope, so the runtime never has to guess what the model intended.
 
     {"action": "tool",  "tool": "calc", "args": {"expr": "23*19"}}

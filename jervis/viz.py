@@ -15,7 +15,7 @@ Everything here is drawn from live tensors, not from illustrations:
   state, from ``metrics.json``.
 
 Usage:
-    python -m jervis.viz --run runs/jervis-0.5b --out runs/jervis-0.5b/viz
+    python -m jervis.viz --run runs/jervis-4b --out runs/jervis-4b/viz
 """
 
 from __future__ import annotations

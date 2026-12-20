@@ -548,8 +548,8 @@ class HFBrain:
                     "this folder is a 4-bit quantized model and needs a "
                     "CUDA GPU + bitsandbytes to load (pip install "
                     "bitsandbytes). On a CPU-only machine use the "
-                    "full-precision folder instead (jervis-lite-0.5b), "
-                    "which loads anywhere.")
+                    "full-precision merged folder instead, "
+                    "which loads on a GPU with enough memory.")
             _load_kwargs["quantization_config"] = BitsAndBytesConfig(
                 load_in_4bit=True,
                 bnb_4bit_quant_type="nf4",

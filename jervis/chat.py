@@ -1,6 +1,6 @@
 """Talk to the merged model, immediately after training (or any time after).
 
-    python -m jervis.chat --model runs/jervis-0.5b/merged
+    python -m jervis.chat --model runs/jervis-4b/merged
     python -m jervis.chat --model runs/jervis-4b/merged --smoke
 
 Loads the ONE merged folder through HFBrain -- plain weights plus the
