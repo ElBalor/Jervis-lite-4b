@@ -307,6 +307,27 @@ def _diary_commit(adapters, enabled):
 ARCHD_BRANCHES = []
 
 
+def _clear_pending(adapters):
+    """Drop the last forward's pending KV dicts after the diary commit.
+
+    ``ComplexGQA.pending['res_phase']`` is computed from the live key branch
+    and is not detached, so it keeps a slice of the autograd graph alive
+    after the forward. The diary already copied and detached it during the
+    commit, so the reference is safe to drop before backward.
+    """
+    for _l in adapters or []:
+        try:
+            _l.pending = None
+            _a = getattr(_l, "adapter", None)
+            if _a is not None:
+                _a.pending = None
+                _g = getattr(_a, "gqa", None)
+                if _g is not None:
+                    _g.pending = None
+        except Exception:  # noqa: BLE001 - cleanup must never break training
+            pass
+
+
 def _supervised_loss(model, ids, labels, mask):
     """Cross-entropy over supervised positions only.
 
@@ -935,6 +956,7 @@ def _main_inner():
                     break
                 continue
             loss_scalar = loss.item()
+            _clear_pending(adapters)
             (loss / args.grad_accum).backward()
             # Drop the loss reference so the autograd graph (and its saved
             # activations) is released before the next forward pass.
@@ -955,6 +977,12 @@ def _main_inner():
             if seen % 10 == 0 or seen == 1:
                 log(f"  epoch {epoch+1}/{args.epochs} batch {seen}/{len(train_rows)} "
                     f"loss {total/seen:.4f}  ({time.time()-t0:.0f}s)")
+            if seen % 100 == 0 and torch.cuda.is_available():
+                _mem = " ".join(
+                    f"gpu{i}:{torch.cuda.memory_allocated(i) / 2**30:.2f}GiB"
+                    for i in range(torch.cuda.device_count()))
+                log(f"  [mem] live {_mem}")
+                torch.cuda.empty_cache()
             if step_count >= step_budget:
                 break
         mean = total / max(seen, 1)

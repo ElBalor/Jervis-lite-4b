@@ -415,3 +415,13 @@ with unpaged `AdamW8bit`. The next 2xT4 run OOMed on a 20 MiB allocation in
 - **Loop cleanup.** `loss` is deleted immediately after `.backward()`, which
   also removes the AccumulateGrad stream-mismatch warning caused by the old
   loss tensor staying alive into the next iteration.
+
+## T4 memory margin after batch 710 (2026-12-20, appended)
+
+At `--max-len 1024 --memory-window 786`, the 2xT4 run held 14.28 GiB of
+14.56 GiB and OOMed on a 20 MiB allocation during backward. Two changes:
+`_clear_pending` drops the live-branch `res_phase` reference held by
+`ComplexGQA.pending` before backward (the diary already detached its copy),
+and the standard training config uses `--max-len 768 --memory-window 512`
+with `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`. Live memory per
+GPU is logged every 100 batches so growth is visible in `train.log`.

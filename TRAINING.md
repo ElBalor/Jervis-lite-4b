@@ -245,3 +245,20 @@ is removed.
      `torch.optim.AdamW` for complex64 and float32 (verified on CPU).
    The training loop now drops the loss tensor right after backward so the
    graph is released before the next forward.
+
+## T4 OOM at batch ~710 with 1024/786 settings (2026-12-20, appended)
+
+8. **CUDA OOM after batch 710 at max-len 1024, memory-window 786.** The
+   2xT4 run passed batch 710 and then OOMed on a 20 MiB allocation at
+   `elbalor/activation.py` backward (14.28 GiB allocated of 14.56 GiB). The
+   run had almost no margin left, so one long batch tipped it over.
+   - `jervis/train.py` now calls `_clear_pending(adapters)` after the
+     forward. `ComplexGQA.pending['res_phase']` is computed from the live
+     key branch and keeps part of the autograd graph alive; the diary copy
+     is already detached, so the reference is dropped before backward.
+   - The training loop logs live GPU memory every 100 batches and calls
+     `torch.cuda.empty_cache()` there.
+   - Active notebook settings change to `--max-len 768 --memory-window 512`
+     and the command sets `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`.
+     That frees ~25% of activation memory and ~30% of attention score
+     memory per grafted layer.
