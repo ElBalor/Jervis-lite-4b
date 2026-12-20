@@ -938,6 +938,10 @@ def _main_inner():
             # A carried fast state would leak the previous batch into this one.
             reset_phantom_gate(phantom)
             loss = _supervised_loss(model, ids, labels, mask)
+            # Earlier finite check: catch a bad forward before it looks like
+            # "just a loss problem". If the supervised loss is already
+            # non-finite, skip the backward/step and do not let this batch
+            # touch the optimizer state.
             if not torch.isfinite(loss):
                 _zero_grad()
                 # Reset ArchD state so a NaN batch does not poison later steps.
@@ -955,6 +959,64 @@ def _main_inner():
                 if step_count >= step_budget:
                     break
                 continue
+            # Extra early finite check on the logits themselves. This is meant
+            # to catch a NaN/Inf that appears in the head or graft correction
+            # before cross-entropy turns it into a "loss" failure.
+            try:
+                _out = getattr(model, "model", None)
+                if _out is not None:
+                    _h = _out(input_ids=ids, attention_mask=mask).last_hidden_state
+                    _shift = _h[:, :-1]
+                    _lab = labels[:, 1:].to(_h.device)
+                    _sel = _lab != -100
+                    if int(_sel.sum()) > 0:
+                        _lm = model.lm_head
+                        _ld = next(_lm.parameters()).device
+                        _sel_hidden = _shift[_sel].to(_ld)
+                        _logits = _lm(_sel_hidden)
+                        if not torch.isfinite(_logits).all():
+                            _zero_grad()
+                            for _b in (ARCHD_BRANCHES or []):
+                                for _m in (_b.mlp.fc1, _b.mlp.fc2):
+                                    for _name, _buf in list(getattr(_m, "_buffers", {}).items()):
+                                        if torch.is_floating_point(_buf):
+                                            _buf.zero_()
+                            del loss
+                            if torch.cuda.is_available():
+                                torch.cuda.empty_cache()
+                            log(f"  [nan] non-finite logits at batch {seen+1}; skipping")
+                            seen += 1
+                            step_count += 1
+                            if step_count >= step_budget:
+                                break
+                            continue
+                else:
+                    # Fallback: no separate HF decoder attr -- use model.lm_head
+                    # directly on the supervised hidden slice the same way the
+                    # main loss path does.
+                    _h = model(input_ids=ids, attention_mask=mask)
+                    if hasattr(_h, "logits"):
+                        _logits = _h.logits
+                    else:
+                        _logits = _h
+                    if not torch.isfinite(_logits).all():
+                        _zero_grad()
+                        for _b in (ARCHD_BRANCHES or []):
+                            for _m in (_b.mlp.fc1, _b.mlp.fc2):
+                                for _name, _buf in list(getattr(_m, "_buffers", {}).items()):
+                                    if torch.is_floating_point(_buf):
+                                        _buf.zero_()
+                        del loss
+                        if torch.cuda.is_available():
+                            torch.cuda.empty_cache()
+                        log(f"  [nan] non-finite logits at batch {seen+1}; skipping")
+                        seen += 1
+                        step_count += 1
+                        if step_count >= step_budget:
+                            break
+                        continue
+            except Exception:  # noqa: BLE001 - never let diagnostics kill training
+                pass
             loss_scalar = loss.item()
             _clear_pending(adapters)
             (loss / args.grad_accum).backward()

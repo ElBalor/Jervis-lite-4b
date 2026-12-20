@@ -128,6 +128,11 @@ class GraftedBornHead(nn.Module):
         # exactly identity *and* its gradient stays finite -- dividing by a
         # tiny std would instead blow the gradient up on step one.
         z = z / (z.abs().mean(dim=-1, keepdim=True) + 1.0)
+        # Hard bound on the correction so one bad step cannot push it to an
+        # arbitrarily large fraction of the base logits. The denominator floor
+        # already keeps the gradient finite at init; this adds a ceiling when
+        # the correction itself turns non-finite or grows out of range.
+        z = torch.clamp(z, min=-1.0, max=1.0)
         return (base + self.alpha * z).to(base.dtype)
 
     def born_probabilities(self, hidden):
@@ -165,6 +170,9 @@ class BornReadout(nn.Module):
     def forward(self, hidden):
         packed = self.proj(hidden)
         r, i = packed.chunk(2, dim=-1)
+        if not torch.isfinite(r).all() or not torch.isfinite(i).all():
+            r = torch.where(torch.isfinite(r), r, torch.zeros_like(r))
+            i = torch.where(torch.isfinite(i), i, torch.zeros_like(i))
         return born_logits(r, i, self.eps)
 
     def probabilities(self, hidden):

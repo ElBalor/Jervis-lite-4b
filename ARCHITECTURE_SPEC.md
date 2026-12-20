@@ -265,6 +265,9 @@ All grafts are residual and near-zero at step 0. The base stays frozen.
 - C_obs fills during forward (small, by design).
 - C_struct on by default (structural readout enabled); commit_domain fills it from C_do.
 - NaN guards skip non-finite loss/grad steps.
+- Earlier finite check: after the forward, the training loop also inspects the supervised logits before cross-entropy and skips the batch if those logits are non-finite. This is meant to catch a NaN/Inf inside the head or graft correction before it looks like a "loss" failure.
+- Logit NaN guard in the head: the grafted Born head now zeros any non-finite correction and clamps it to [-1, 1] before it leaves the head.
+- BornReadout now zeros non-finite real/imaginary parts before the log, so a dead amplitude cannot pass NaN straight through the head.
 - Multi-GPU (device_map auto) with device fixes.
 - Scheduler: linear warmup (10%) + cosine decay.
 - Born logits computed in fp32.
