@@ -54,7 +54,7 @@ print("cwd:", os.getcwd())
 !ls""")
 
     code("""!pip install -q "transformers>=4.44,<5" "accelerate>=0.33" "peft>=0.11" safetensors bitsandbytes matplotlib
-!pip install -q "qsa-attention>=0.3.9" "elbalor-neuron>=0.2.13" "mirror-dimension>=0.3.3" "necrograft>=0.2.4" "phantom-gate>=1.1.0"
+!pip install -q "qsa-attention>=0.3.9" "elbalor-neuron>=0.2.15" "mirror-dimension>=0.3.3" "necrograft>=0.2.4" "phantom-gate>=1.1.0"
 !python -c "import qsa, elbalor, mirror_dimension, necrograft as n, phantom_gate as pg; print('ok', elbalor.__version__, pg.__version__)" """)
 
     code(f"""RUN = "/kaggle/working/jervis-run"
