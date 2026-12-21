@@ -1408,13 +1408,23 @@ def _main_inner():
                     "down": born.down.state_dict(),
                     "up": born.up.state_dict(),
                     "alpha": born.alpha.detach().cpu()})
-            torch.save(blob, out_best)
-            best_payload = payload
-            best_complex = blob.get("complex_graft")
-            best_phantom = blob.get("phantom_gate")
-            best_archd = blob.get("archd")
-            best_born = blob.get("born")
-            log(f"[best] epoch {epoch+1} · val {val:.4f} -> {out_best}")
+            try:
+                torch.save(blob, out_best)
+                best_payload = payload
+                best_complex = blob.get("complex_graft")
+                best_phantom = blob.get("phantom_gate")
+                best_archd = blob.get("archd")
+                best_born = blob.get("born")
+                log(f"[best] epoch {epoch+1} · val {val:.4f} -> {out_best}")
+            except Exception as exc:  # noqa: BLE001 - disk I/O on Kaggle
+                log(f"[best] WARNING save failed ({type(exc).__name__}: {exc}); "
+                    f"continuing without best.pt")
+                # Keep the in-memory payload so merge can still use it.
+                best_payload = payload
+                best_complex = blob.get("complex_graft")
+                best_phantom = blob.get("phantom_gate")
+                best_archd = blob.get("archd")
+                best_born = blob.get("born")
 
         # In-run SNN training: few self-supervised steps per epoch, its own
         # optimizer, never touches the LM optimizer or scheduler. A failure
