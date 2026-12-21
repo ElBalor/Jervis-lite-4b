@@ -659,6 +659,12 @@ def _main_inner():
                     help="after training+merge, run GRPO reinforcement "
                          "on identity/routing using the merged model. "
                          "Generates grpo_winners.jsonl for retraining.")
+    ap.add_argument("--skip-chat-proof", action="store_true", default=False,
+                    help="skip the HFBrain chat proof (use on Kaggle when "
+                         "GPU memory is exhausted after training).")
+    ap.add_argument("--chat-device", default="auto",
+                    choices=["auto", "cpu"],
+                    help="device for chat proof: auto (GPU) or cpu.")
     ap.add_argument("--max-len", type=int, default=512)
     ap.add_argument("--max-steps", type=int, default=0,
                     help="cap optimizer steps (CPU smoke test)")
@@ -1700,39 +1706,54 @@ def _main_inner():
         # exact inference path (HFBrain) and hold a multi-turn conversation
         # with it. If this fails, the run did not produce a talkable model
         # no matter what the loss curve says.
-        log("[chat] reloading merged/ via HFBrain and testing multi-turn...")
-        # Free GPU memory from quantize before reloading for chat proof.
-        gc.collect()
-        _empty_cuda_cache()
-        metrics["chat_proof"] = False
-        try:
-            from .brain import HFBrain
-            brain = HFBrain(str(merged_dir))
-            hist = []
-            ok = True
-            for q in ("Who are you?",
-                      "Who created you?",
-                      "What is your name?",
-                      "Remember this: my name is Elbalar.",
-                      "What is my name?"):
-                reply = brain.answer(q, history=hist)
-                hist.append({"role": "user", "content": q})
-                hist.append({"role": "assistant", "content": reply})
-                log(f"[chat] you: {q}")
-                log(f"[chat] jervis: {reply[:240]}")
-                if not reply.strip():
-                    ok = False
-            log(f"[chat] eternal diary sizes after chat: "
-                f"{brain.eternal_sizes()}")
-            metrics["chat_proof"] = bool(ok and reply.strip())
-            metrics["eternal_kv_sizes_after_chat"] = brain.eternal_sizes()
-            log(f"[chat] {'OK multi-turn chat works on merged/' if metrics['chat_proof'] else 'FAILED empty reply'}")
-        except Exception as exc:  # noqa: BLE001 - loud, with the artifact intact
-            log(f"[chat] FAILED ({type(exc).__name__}: {exc})")
-            for ln in traceback.format_exc().splitlines():
-                log("    " + ln)
-            log("[chat] merged/ is saved, but HFBrain could not talk with "
-                "it -- treat the run as NOT shipped until this passes.")
+        if args.skip_chat_proof:
+            log("[chat] skipped (--skip-chat-proof).")
+            metrics["chat_proof"] = None
+            brain = None
+        else:
+            log("[chat] reloading merged/ via HFBrain and testing multi-turn...")
+            # Aggressively free GPU memory from training before reloading.
+            # del the model if still referenced, gc 3x, then empty cache.
+            try:
+                del model  # noqa: F821
+            except Exception:  # noqa: BLE001
+                pass
+            for _ in range(3):
+                gc.collect()
+            _empty_cuda_cache()
+            metrics["chat_proof"] = False
+            try:
+                from .brain import HFBrain
+                # Force CPU if requested (slow but avoids OOM).
+                if args.chat_device == "cpu":
+                    import os as _os
+                    _os.environ["CUDA_VISIBLE_DEVICES"] = ""
+                brain = HFBrain(str(merged_dir))
+                hist = []
+                ok = True
+                for q in ("Who are you?",
+                          "Who created you?",
+                          "What is your name?",
+                          "Remember this: my name is Elbalar.",
+                          "What is my name?"):
+                    reply = brain.answer(q, history=hist)
+                    hist.append({"role": "user", "content": q})
+                    hist.append({"role": "assistant", "content": reply})
+                    log(f"[chat] you: {q}")
+                    log(f"[chat] jervis: {reply[:240]}")
+                    if not reply.strip():
+                        ok = False
+                log(f"[chat] eternal diary sizes after chat: "
+                    f"{brain.eternal_sizes()}")
+                metrics["chat_proof"] = bool(ok and reply.strip())
+                metrics["eternal_kv_sizes_after_chat"] = brain.eternal_sizes()
+                log(f"[chat] {'OK multi-turn chat works on merged/' if metrics['chat_proof'] else 'FAILED empty reply'}")
+            except Exception as exc:  # noqa: BLE001 - loud, with the artifact intact
+                log(f"[chat] FAILED ({type(exc).__name__}: {exc})")
+                for ln in traceback.format_exc().splitlines():
+                    log("    " + ln)
+                log("[chat] merged/ is saved, but HFBrain could not talk with "
+                    "it -- treat the run as NOT shipped until this passes.")
         metrics["eternal_kv_sizes"] = _diary_sizes(diaries)
         (out / "metrics.json").write_text(json.dumps(metrics, indent=2),
                                             encoding="utf-8")
@@ -1742,14 +1763,15 @@ def _main_inner():
         # without this the shipped model would revert to the pre-proof diary).
         saved = []
         if "brain" in locals() or "brain" in globals():
-            try:
-                saved = brain.save_eternal(str(merged_dir))  # noqa: F821
-                if saved:
-                    log(f"[eternal-kv] diary flushed into merged/: "
-                        f"{len(saved)} files (chat-proof writes saved)")
-            except Exception as exc:  # noqa: BLE001
-                log(f"[eternal-kv] WARNING final diary flush failed "
-                    f"({type(exc).__name__}: {exc})")
+            if brain is not None:
+                try:
+                    saved = brain.save_eternal(str(merged_dir))  # noqa: F821
+                    if saved:
+                        log(f"[eternal-kv] diary flushed into merged/: "
+                            f"{len(saved)} files (chat-proof writes saved)")
+                except Exception as exc:  # noqa: BLE001
+                    log(f"[eternal-kv] WARNING final diary flush failed "
+                        f"({type(exc).__name__}: {exc})")
         else:
             log("[eternal-kv] chat proof did not run; skipping diary flush")
         metrics["eternal_kv_flushed_files"] = len(saved)
@@ -1760,15 +1782,31 @@ def _main_inner():
         metrics["grpo"] = None
         if args.grpo and merged_dir is not None:
             try:
+                # Free GPU memory before GRPO subprocess.
+                try:
+                    del brain  # noqa: F821
+                except Exception:  # noqa: BLE001
+                    pass
+                for _ in range(3):
+                    gc.collect()
+                _empty_cuda_cache()
                 log("[grpo] running group sampling on merged model...")
-                import subprocess, sys as _sys
+                import subprocess, sys as _sys, os as _os
                 _grpo_out = out / "grpo_winners.jsonl"
+                # Use quantized model if available (less memory).
+                _grpo_model = merged_dir
+                _qdir = pathlib.Path(str(merged_dir)).parent / "merged-quant"
+                if _qdir.is_dir():
+                    _grpo_model = str(_qdir)
+                    log(f"[grpo] using quantized model: {_qdir}")
+                _env = dict(_os.environ)
+                _env["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
                 _cmd = [_sys.executable, str(pathlib.Path(__file__).resolve().parent.parent / "scripts" / "train_grpo_think.py"),
-                        "--model", str(merged_dir),
+                        "--model", str(_grpo_model),
                         "--data", str(pathlib.Path(__file__).resolve().parent.parent / "data" / "jervis_grpo.jsonl"),
                         "--out", str(_grpo_out),
                         "--limit", "50", "--group", "4"]
-                _r = subprocess.run(_cmd, capture_output=True, text=True, timeout=3600)
+                _r = subprocess.run(_cmd, capture_output=True, text=True, timeout=3600, env=_env)
                 if _r.returncode == 0:
                     _n = sum(1 for _ in open(_grpo_out)) if _grpo_out.exists() else 0
                     metrics["grpo"] = {"winners": _n, "path": str(_grpo_out)}
