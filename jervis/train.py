@@ -1659,10 +1659,18 @@ def _main_inner():
         metrics["quantized_dir"] = None
         if args.quantize:
             try:
+                # Free disk: intermediate checkpoints are redundant after merge.
+                for _f in ("best.pt", "graft.pt", "complex_graft.pt",
+                           "phantom_gate.pt", "archd_branch.pt", "born_head.pt"):
+                    _p = out / _f
+                    if _p.exists():
+                        _p.unlink()
+                        log(f"[cleanup] removed {_f}")
                 # The 4B model still holds GPU memory here. On a 16 GB card
                 # quantize hit CUDA OOM and merged-quant/ was never written.
                 # merged/ is saved, so release the training copy first.
-                del model
+                if 'model' in locals():
+                    del model
                 gc.collect()
                 _empty_cuda_cache()
                 from .quantize import quantize_folder
@@ -1685,6 +1693,9 @@ def _main_inner():
         # with it. If this fails, the run did not produce a talkable model
         # no matter what the loss curve says.
         log("[chat] reloading merged/ via HFBrain and testing multi-turn...")
+        # Free GPU memory from quantize before reloading for chat proof.
+        gc.collect()
+        _empty_cuda_cache()
         metrics["chat_proof"] = False
         try:
             from .brain import HFBrain
