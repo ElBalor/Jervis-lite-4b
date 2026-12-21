@@ -348,6 +348,105 @@ def _empty_cuda_cache():
     torch.cuda.empty_cache()
 
 
+def _freeze_state(obj):
+    """Deep-copy a state dict onto CPU so a later epoch cannot mutate it."""
+    if isinstance(obj, torch.Tensor):
+        return obj.detach().to("cpu").clone()
+    if isinstance(obj, dict):
+        return {k: _freeze_state(v) for k, v in obj.items()}
+    if isinstance(obj, tuple):
+        return tuple(_freeze_state(v) for v in obj)
+    if isinstance(obj, list):
+        return [_freeze_state(v) for v in obj]
+    return obj
+
+
+def _iter_output_tensors(obj):
+    if isinstance(obj, torch.Tensor):
+        yield obj
+    elif isinstance(obj, (tuple, list)):
+        for v in obj:
+            yield from _iter_output_tensors(v)
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            yield from _iter_output_tensors(v)
+    elif hasattr(obj, "last_hidden_state"):
+        yield from _iter_output_tensors(obj.last_hidden_state)
+    elif hasattr(obj, "logits"):
+        yield from _iter_output_tensors(obj.logits)
+
+
+def _trace_first_nonfinite(model, ids, labels, mask, phantom=None):
+    """Replay one bad batch and name the first module with a NaN/Inf output."""
+    records = []
+    state = {"found": False}
+    handles = []
+
+    def _hook(name):
+        def _fn(_mod, inputs, output):
+            if state["found"]:
+                return None
+            for t in _iter_output_tensors(output):
+                if not (t.is_floating_point() or t.is_complex()):
+                    continue
+                try:
+                    if bool(torch.isfinite(t).all().item()):
+                        continue
+                    bad = int((~torch.isfinite(t)).sum().item())
+                    in_bad = 0
+                    for it in _iter_output_tensors(inputs):
+                        if it.is_floating_point() or it.is_complex():
+                            in_bad += int((~torch.isfinite(it)).sum().item())
+                    records.append({
+                        "module": name,
+                        "module_type": type(_mod).__name__,
+                        "shape": tuple(t.shape),
+                        "dtype": str(t.dtype),
+                        "nonfinite": bad,
+                        "numel": int(t.numel()),
+                        "input_nonfinite": in_bad,
+                    })
+                    state["found"] = True
+                except Exception:  # noqa: BLE001 - trace must never break training
+                    continue
+                break
+            return None
+        return _fn
+
+    adapters = [m for m in model.modules()
+                if hasattr(m, "commit_enabled") and hasattr(m, "adapter")]
+    try:
+        from .phantom_graft import reset_phantom_gate as _reset_phantom
+    except Exception:  # noqa: BLE001
+        _reset_phantom = lambda _branches: None  # noqa: E731
+    was_training = model.training
+    handles = [mod.register_forward_hook(_hook(name))
+               for name, mod in model.named_modules() if name]
+    _diary_commit(adapters, False)
+    _clear_pending(adapters)
+    if phantom:
+        _reset_phantom(phantom)
+    model.eval()
+    try:
+        with torch.no_grad():
+            _ = model(input_ids=ids, attention_mask=mask)
+    except Exception as exc:  # noqa: BLE001
+        records.append({"error": f"{type(exc).__name__}: {exc}"})
+    finally:
+        for h in handles:
+            try:
+                h.remove()
+            except Exception:  # noqa: BLE001
+                pass
+        _diary_commit(adapters, True)
+        _clear_pending(adapters)
+        if phantom:
+            _reset_phantom(phantom)
+        if was_training:
+            model.train()
+    return records
+
+
 def _supervised_loss(model, ids, labels, mask, return_tensors=False):
     """Cross-entropy over supervised positions only.
 
@@ -959,6 +1058,7 @@ def _main_inner():
     best_complex = None
     best_phantom = None
     best_archd = None
+    best_born = None
     step_budget = args.max_steps or float("inf")
     step_count = 0
     _diag_state = {"captured": False}
@@ -976,7 +1076,10 @@ def _main_inner():
             ddir.mkdir(parents=True, exist_ok=True)
             blob = {"epoch": epoch_i + 1, "batch_idx": bseen + 1,
                     "batch_in_perm": bi, "loss_scalar": lossv,
-                    "note": note, "lr": float(sched.get_last_lr()[0])}
+                    "note": note, "lr": float(sched.get_last_lr()[0]),
+                    "ids": ids.detach().cpu(),
+                    "labels": labels.detach().cpu(),
+                    "mask": mask.detach().cpu()}
             if shift_tensor is None or sel_mask is None:
                 try:
                     dec = getattr(model, "model", None)
@@ -1121,14 +1224,43 @@ def _main_inner():
                                 logits=_logits, sel_mask=_sel,
                                 shift_tensor=_shift)
                 _zero_grad()
-                # Reset ArchD state so a NaN batch does not poison later steps.
+                # Reset ArchD, Phantom and pending complex state so a NaN
+                # batch does not poison later steps.
                 for _b in (ARCHD_BRANCHES or []):
                     for _m in (_b.mlp.fc1, _b.mlp.fc2):
                         for _name, _buf in list(getattr(_m, "_buffers", {}).items()):
                             if torch.is_floating_point(_buf):
                                 _buf.zero_()
+                reset_phantom_gate(phantom)
+                _clear_pending(adapters)
                 del loss, _logits, _shift, _sel
                 _empty_cuda_cache()
+                if not _diag_state.get("traced", False):
+                    try:
+                        _trace = _trace_first_nonfinite(
+                            model, ids, labels, mask, phantom=phantom)
+                        _ddir = out_dir / "diag"
+                        _bb = _ddir / "bad_batch.pt"
+                        if _bb.exists():
+                            _snap = torch.load(_bb, map_location="cpu",
+                                               weights_only=False)
+                            _snap["nan_trace"] = _trace
+                            torch.save(_snap, _bb)
+                        _first = next((r for r in _trace if r.get("module")), None)
+                        if _first:
+                            log(f"  [nan] first non-finite module: "
+                                f"{_first['module']} "
+                                f"({_first['module_type']}, "
+                                f"{_first['nonfinite']}/{_first['numel']} bad, "
+                                f"input bad {_first['input_nonfinite']})")
+                        elif _trace:
+                            log(f"  [nan] trace: {_trace}")
+                    except Exception as _exc:  # noqa: BLE001
+                        log(f"  [nan] WARNING forward trace failed "
+                            f"({type(_exc).__name__}: {_exc})")
+                    finally:
+                        _diag_state["traced"] = True
+                        _empty_cuda_cache()
                 log(f"  [nan] non-finite {_bad_note} at batch {seen+1}; skipping")
                 _nan_streak += 1
                 seen += 1
@@ -1246,22 +1378,28 @@ def _main_inner():
             blob = {"trainable": payload, "args": vars(args),
                     "epoch": epoch + 1, "val": val, "history": history}
             if adapters:
-                blob["complex_graft"] = {
+                blob["complex_graft"] = _freeze_state({
                     f"layer{i}": layer.adapter.state_dict()
-                    for i, layer in enumerate(adapters)}
+                    for i, layer in enumerate(adapters)})
             if phantom:
-                blob["phantom_gate"] = {
+                blob["phantom_gate"] = _freeze_state({
                     f"branch{i}": b.state_dict()
-                    for i, b in enumerate(phantom)}
+                    for i, b in enumerate(phantom)})
             if archd:
-                blob["archd"] = {
+                blob["archd"] = _freeze_state({
                     f"branch{i}": b.state_dict()
-                    for i, b in enumerate(archd)}
+                    for i, b in enumerate(archd)})
+            if born is not None:
+                blob["born"] = _freeze_state({
+                    "down": born.down.state_dict(),
+                    "up": born.up.state_dict(),
+                    "alpha": born.alpha.detach().cpu()})
             torch.save(blob, out_best)
             best_payload = payload
             best_complex = blob.get("complex_graft")
             best_phantom = blob.get("phantom_gate")
             best_archd = blob.get("archd")
+            best_born = blob.get("born")
             log(f"[best] epoch {epoch+1} · val {val:.4f} -> {out_best}")
 
         # In-run SNN training: few self-supervised steps per epoch, its own
@@ -1307,6 +1445,11 @@ def _main_inner():
                     key = f"branch{i}"
                     if key in best_archd:
                         branch.load_state_dict(best_archd[key])
+            if born is not None and best_born:
+                born.down.load_state_dict(best_born["down"])
+                born.up.load_state_dict(best_born["up"])
+                born.alpha.data.copy_(best_born["alpha"].to(
+                    born.alpha.device, born.alpha.dtype))
         log(f"[best] restored epoch {best_epoch} (val {best_val:.4f}) into "
             f"the live model before merge: {restored} tensors")
     else:
@@ -1377,9 +1520,9 @@ def _main_inner():
             log(f"[save] WARNING archd save failed ({type(exc).__name__}: {exc})")
     born_blob = None
     if born is not None:
-        born_blob = {"down": born.down.state_dict(),
-                     "up": born.up.state_dict(),
-                     "alpha": born.alpha.detach().cpu()}
+        born_blob = _freeze_state({"down": born.down.state_dict(),
+                                   "up": born.up.state_dict(),
+                                   "alpha": born.alpha.detach().cpu()})
         torch.save(born_blob, out / "born_head.pt")
         log(f"[save] born head -> {out/'born_head.pt'}")
 

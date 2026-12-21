@@ -72,6 +72,31 @@ def main():
         if key in data:
             print(f"  {key}: {data[key]}")
 
+    for key in ("ids", "labels", "mask"):
+        t = data.get(key)
+        if isinstance(t, torch.Tensor):
+            vals = t.detach().cpu().reshape(-1).tolist()
+            print(f"  {key}: shape={tuple(t.shape)} values={vals[:80]}")
+            if len(vals) > 80:
+                print(f"    ... ({len(vals)} total)")
+        elif key in data:
+            print(f"  {key}: {t}")
+
+    trace = data.get("nan_trace")
+    if trace:
+        print("-" * 80)
+        print("nan trace (first non-finite modules):")
+        for r in trace:
+            if "error" in r:
+                print(f"  error: {r['error']}")
+                continue
+            print(f"  module: {r.get('module')}  type: {r.get('module_type')}")
+            print(f"    shape={r.get('shape')} dtype={r.get('dtype')} "
+                  f"nonfinite={r.get('nonfinite')}/{r.get('numel')} "
+                  f"input_nonfinite={r.get('input_nonfinite')}")
+    elif "nan_trace" in data:
+        print("  nan_trace: empty (the replay finished with finite outputs)")
+
     if data.get("grad_norm_inf") is not None:
         print("-" * 80)
         print(f"  grad_norm_inf: {data['grad_norm_inf']}")

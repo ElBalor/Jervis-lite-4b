@@ -395,3 +395,32 @@ is removed.
       row instead of skipping to the end of the epoch.
     - `kaggle/diag_bad_batch.py` now prints `diag/bad_param.pt` when it
       exists.
+
+## Epoch 3 NaN, mixed best sidecars, and 2-epoch rerun (2026-12-21, appended)
+
+13. **Third run reached batch 745 of epoch 3, then NaN and aborted.** Epoch 1
+    val 2.3013, epoch 2 val 2.2511 (`best.pt` kept epoch 2), epoch 3 hit NaN
+    at batch 745. The skipped batches poisoned the rest of the run. The
+    merge restored epoch 2 trainable weights, but the merged chat output was
+    garbage.
+    - Weight audit: `best.pt` is finite (537 tensors, max abs 2007 only on
+      complex `time_counter`/`C_domain_count`). The bad-batch snapshot from
+      epoch 3 batch 745 has all `supervised_hidden`, `supervised_logits`, and
+      `born_correction` NaN. Training process was gone from the live GPU.
+    - Real merge bug: `best.pt` saved `complex_graft`, `phantom_gate`, and
+      `archd` state dicts as live references, not copies. Epoch 3 changed
+      them in place. The restore then loaded epoch 3 sidecars while the
+      folded base was epoch 2 (`time_counter` 2007 in `best.pt` vs 2755 in
+      `complex_graft.pt`). `merged/` mixed two epochs.
+    - `jervis/train.py` now deep-copies all best sidecar snapshots onto CPU
+      (`_freeze_state`) and stores/restores the born head in `best.pt`.
+      The born head was already in trainable payload, but the explicit copy
+      removes the reference risk.
+    - `bad_batch.pt` now saves input `ids`, `labels`, and `mask`. The skip
+      path also resets Phantom Gate, pending complex state, and ArchD buffers.
+    - On the first non-finite batch, `jervis/train.py` replays the batch under
+      `no_grad` with forward hooks and records the first module with a
+      non-finite output (`nan_trace`) in `bad_batch.pt`, then logs its name.
+      `kaggle/diag_bad_batch.py` prints the saved tokens and `nan_trace`.
+    - The Kaggle notebook now uses `--epochs 2` for the next run. Epoch 2
+      passed cleanly in both prior runs; the NaN only appeared in epoch 3.
