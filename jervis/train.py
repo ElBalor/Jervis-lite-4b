@@ -926,6 +926,81 @@ def _main_inner():
     best_archd = None
     step_budget = args.max_steps or float("inf")
     step_count = 0
+    _diag_state = {"captured": False}
+
+    def _save_bad_batch(epoch_i, bseen, bi, lossv, note,
+                        hidden=None, logits=None, sel_mask=None,
+                        shift_tensor=None):
+        """Save the tensors of the first non-finite batch, once."""
+        if _diag_state["captured"]:
+            return
+        try:
+            ddir = out_dir / "diag"
+            ddir.mkdir(parents=True, exist_ok=True)
+            blob = {"epoch": epoch_i + 1, "batch_idx": bseen + 1,
+                    "batch_in_perm": bi, "loss_scalar": lossv,
+                    "note": note, "lr": float(sched.get_last_lr()[0])}
+            if shift_tensor is None or sel_mask is None:
+                try:
+                    dec = getattr(model, "model", None)
+                    if dec is not None:
+                        hh = dec(input_ids=ids, attention_mask=mask).last_hidden_state
+                        shift_tensor = hh[:, :-1]
+                        sel_mask = labels[:, 1:] != -100
+                except Exception:  # noqa: BLE001
+                    shift_tensor, sel_mask = None, None
+            sel_hidden = None
+            if sel_mask is not None and shift_tensor is not None:
+                blob["supervised_positions"] = int(sel_mask.sum())
+                sel_hidden = shift_tensor[sel_mask].detach().to("cpu")
+                blob["supervised_hidden_shape_full"] = tuple(sel_hidden.shape)
+                blob["supervised_hidden"] = sel_hidden[:32]
+                if logits is None:
+                    try:
+                        lm = model.lm_head
+                        ld = next(lm.parameters()).device
+                        logits = lm(shift_tensor[sel_mask].to(ld))
+                    except Exception:  # noqa: BLE001
+                        logits = None
+            if logits is not None:
+                _lg = logits.detach().to("cpu")
+                blob["supervised_logits_shape_full"] = tuple(_lg.shape)
+                if _lg.dim() == 3:
+                    _lg = _lg.reshape(-1, _lg.shape[-1])
+                blob["supervised_logits"] = _lg[:32]
+            try:
+                if born is not None and sel_hidden is not None:
+                    from .born import born_logits as _bl
+                    pr, pi = born._psi(sel_hidden[:32])
+                    z = _bl(pr, pi, born.eps)
+                    z = z - z.mean(dim=-1, keepdim=True)
+                    z = z / (z.abs().mean(dim=-1, keepdim=True) + 1.0)
+                    z = torch.clamp(z, min=-1.0, max=1.0)
+                    blob["born_correction"] = z.detach().to("cpu")
+                else:
+                    blob["born_correction"] = None
+            except Exception:  # noqa: BLE001
+                blob["born_correction"] = None
+            try:
+                blob["grad_norm_inf"] = float(
+                    torch.nn.utils.clip_grad_norm_(params, float("inf")))
+            except Exception:  # noqa: BLE001
+                blob["grad_norm_inf"] = None
+            try:
+                tops = []
+                for n, p in model.named_parameters():
+                    if p.requires_grad and p.grad is not None and p.grad.numel() > 0:
+                        tops.append((n, float(p.grad.detach().norm())))
+                tops.sort(key=lambda x: -x[1])
+                blob["top_param_grad_norms"] = tops[:24]
+            except Exception:  # noqa: BLE001
+                blob["top_param_grad_norms"] = None
+            torch.save(blob, ddir / "bad_batch.pt")
+            log(f"  [diag] bad-batch snapshot saved -> {ddir / 'bad_batch.pt'}")
+            _diag_state["captured"] = True
+        except Exception:  # noqa: BLE001
+            pass
+
     for epoch in range(args.epochs):
         if step_count >= step_budget:
             break
@@ -943,6 +1018,7 @@ def _main_inner():
             # non-finite, skip the backward/step and do not let this batch
             # touch the optimizer state.
             if not torch.isfinite(loss):
+                _save_bad_batch(epoch, seen, i, float(loss.detach().cpu()), "loss")
                 _zero_grad()
                 # Reset ArchD state so a NaN batch does not poison later steps.
                 for _b in (ARCHD_BRANCHES or []):
@@ -975,6 +1051,10 @@ def _main_inner():
                         _sel_hidden = _shift[_sel].to(_ld)
                         _logits = _lm(_sel_hidden)
                         if not torch.isfinite(_logits).all():
+                            _save_bad_batch(epoch, seen, i,
+                                            float(loss.detach().cpu()), "logits",
+                                            logits=_logits, sel_mask=_sel,
+                                            shift_tensor=_shift)
                             _zero_grad()
                             for _b in (ARCHD_BRANCHES or []):
                                 for _m in (_b.mlp.fc1, _b.mlp.fc2):
@@ -1000,6 +1080,9 @@ def _main_inner():
                     else:
                         _logits = _h
                     if not torch.isfinite(_logits).all():
+                        _save_bad_batch(epoch, seen, i,
+                                        float(loss.detach().cpu()), "logits",
+                                        logits=_logits)
                         _zero_grad()
                         for _b in (ARCHD_BRANCHES or []):
                             for _m in (_b.mlp.fc1, _b.mlp.fc2):

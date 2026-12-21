@@ -314,3 +314,19 @@ is removed.
      and the command sets `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`.
      That frees ~25% of activation memory and ~30% of attention score
      memory per grafted layer.
+
+   Bad-batch snapshot (NaN diagnosis):
+   - The earlier skip paths only logged "non-finite loss/logits; skipping".
+     The tensors of the bad batch were never saved, so the exact culprit
+     could not be read back from `last.pt`.
+   - `jervis/train.py` now saves `diag/bad_batch.pt` in the run dir at the
+     first non-finite supervised loss (or non-finite supervised logits),
+     once per run. It stores: epoch, batch, loss scalar, lr, how many
+     supervised positions there were, the supervised hidden slice and the
+     supervised logits (first 32 positions), the Born correction when the
+     graft head is on, the grad norm before clipping, and the top 24
+     parameter grad norms.
+   - `kaggle/diag_bad_batch.py` reads that file in a Kaggle cell and prints
+     every tensor, including complex ones, safely.
+   - The snapshot is a diagnosis aid, not a fix. The skip behavior is
+     unchanged.
