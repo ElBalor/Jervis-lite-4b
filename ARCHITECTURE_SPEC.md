@@ -368,14 +368,14 @@ external `record_intervention` probe in `train.py`.
 - `jervis/train.py`: removed the fake `record_intervention` block (`_do[:, 0] +=
   2.0` on 32 hidden states) and the manual `commit_domain` loop. The neuron
   forward now does both.
-- Pins: `elbalor-neuron>=0.2.14` in `pyproject.toml` and the Kaggle notebook
+- Pins: `elbalor-neuron>=0.2.16` in `pyproject.toml` and the Kaggle notebook
   `kaggle/JERVIS_LITE_4B_KAGGLE.ipynb`.
 
 ### 13.3 Release
 
 - PyPI `elbalor-neuron 0.2.14` (wheel + sdist). Source: commit `1f74bec` on
   `ElBalor/elbalor-neuron` main.
-- Any model: `pip install "elbalor-neuron>=0.2.14"` and the forward-time
+- Any model: `pip install "elbalor-neuron>=0.2.16"` and the forward-time
   counterfactual and belief write run inside the neuron with no patch script.
 
 ## 14. Multi-GPU optimizer fix (2026-12-20)

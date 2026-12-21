@@ -213,7 +213,7 @@ merges mandatorily, persists the Eternal KV diary + sensory SNN inside
 
 ```bash
 pip install "transformers>=4.44,<5" torch numpy pillow safetensors \
-  "qsa-attention>=0.3.7" "elbalor-neuron>=0.2.6" "mirror-dimension>=0.3.3" \
+  "qsa-attention>=0.3.7" "elbalor-neuron>=0.2.16" "mirror-dimension>=0.3.3" \
   "necrograft>=0.2.4" "phantom-gate>=1.1.0"
 python -m jervis.train \
   --model Qwen/Qwen3-4B-Instruct-2507 \

@@ -1,270 +1,270 @@
-# Training Jervis
-
-Governed by [`ARCHITECTURE_SPEC.md`](ARCHITECTURE_SPEC.md) (must-have,
-standing specification): exactly four PyPI packages, mechanism files
-never edited, states stay separate, AdamW pretraining / SGD(m=0.9)
-continual learning. Any training change that violates it is wrong.
-
-Two models, two purposes. Same stack, same command.
-
-| | `0.5b` | `4b` |
-|---|---|---|
-| Purpose | **conversational** — it talks | **agentic** — tool calls via `jervis.agent` |
-| Base | `Qwen/Qwen2.5-0.5B-Instruct` | `Qwen/Qwen3-4B-Instruct-2507` |
-| Agentic loop | **not used** | yes: `calc`, `time`, `eyes`, `remember`, `recall` |
-| VRAM (4-bit) | ~6 GB | ~10 GB |
-
-## What gets grafted
-
-Everything comes from `pip install`. No sibling folders, no vendored code:
-
-| Piece | Package | Class |
-|---|---|---|
-| attention | `qsa-attention` | `qsa.NematronBlock` (complex projective, memory-QSA) |
-| position | `mirror-dimension` | tag-native phase RoPE — address **and** resonance |
-| memory | `mirror-dimension` | Eternal KV, tag-addressed, layered |
-| neuron | `elbalor-neuron` | `elbalor.ElbalorNeuron` (ArchD) |
-| delta memory | `phantom-gate` | Vesper (fast, phase-turning) + Requiem (slow, exact log), reversible forget |
-| W-expansion | `necrograft` | `apply_necrograft` on attention/MLP projections |
-| LM head | local (`jervis/born.py`) | `GraftedBornHead` on the frozen Qwen head |
-
-Verify any time:
-
-```bash
-python scripts/train_jervis.py --size 4b --dry-run
-```
-
-It prints each package's version **and `__file__`**, so you can see they resolve
-to `site-packages`, not to a checkout.
-
-## Install
-
-```bash
-pip install "qsa-attention[neuron]" mirror-dimension elbalor-neuron necrograft phantom-gate
-pip install -r requirements.txt      # transformers, datasets, peft, ...
-```
-
-No version numbers to remember: the fixed builds are simply the latest on PyPI
-(`necrograft` 0.2.4, `qsa-attention` 0.3.9, `elbalor-neuron` 0.2.13,
-`mirror-dimension` 0.3.3, `phantom-gate` 1.1.0). An environment that already holds an older copy is
-the one case pip will not touch on its own — there, upgrade it:
-
-```bash
-pip install -U qsa-attention elbalor-neuron necrograft mirror-dimension phantom-gate
-```
-
-Keep `transformers>=4.44,<5` (the notebooks pin it; transformers 5.x breaks
-this training path).
-
-## Train
-
-Merge is **mandatory and on by default**: the trainer restores the best
-validated epoch, folds the graft into ONE weight set, persists the Eternal
-KV diary + sensory SNN inside `merged/`, and reloads it to prove multi-turn
-chat (`[chat]` lines, `chat_proof` + `merged_from_epoch` in `metrics.json`).
-The Whisper SNN trains **inside the same run** (a few steps/epoch) — there is
-no separate SNN process. Point `--out` at Drive on Colab so every write is
-durable from the first byte.
-
-```bash
-# conversational
-python scripts/train_jervis.py --size 0.5b
-
-# agentic (bf16; 4-bit does not survive the graft's Linear copies)
-python scripts/train_jervis.py --size 4b --no-4bit
-```
-
-Equivalent explicit command (what the driver runs):
-
-```bash
-python -m jervis.train \
-  --model Qwen/Qwen3-4B-Instruct-2507 \
-  --epochs 4 --lr 2e-4 --batch 1 --grad-accum 16 \
-  --expansion-dim 128 --variant learned --complex-graft 4 \
-  --born-head --merge --snn --out runs/jervis-4b
-python -m jervis.chat --model runs/jervis-4b/merged
-```
-
-## Grafting onto a different base
-
-Any Hugging Face **decoder** transformer with `model.layers` works:
-
-```bash
-python -m jervis.train --model <org/model> --complex-graft 4 --born-head
-```
-
-`apply_complex_graft` handles the base's dtype itself: it matches the device
-always, but keeps complex parameters complex. This matters — a plain
-`layer.to(dtype=bf16)` flattens complex64 to bf16 and the graft dies on its
-first matmul. That is fixed in `qsa-attention >= 0.3.3` and
-`elbalor-neuron >= 0.2.5`, and covered by tests in both packages. NecroMerge
-also probes on the graft's own device/dtype (`necrograft >= 0.2.3`), so
-folding a bf16 GPU model no longer dies on a CPU probe.
-
-## Optimizer protocol
-
-- **Pretraining / first data: AdamW** (`lr=1e-3`, `wd=1e-2`).
-- **Continual learning: SGD, momentum 0.9** (`lr=1e-2`).
-- **Gradient reserve: off.** During a first pretraining there is no protected
-  subspace, so nothing can be blocked and the reserve must stay empty.
-
-## Verify a run actually learned
-
-`metrics.json` records loss before and after (now scored on held-out val
-rows, so the headline delta is honest):
-
-```bash
-cat runs/<out>/metrics.json     # loss_before/after, best_epoch, merged_from_epoch, chat_proof, eternal_kv_sizes, snn
-```
-
-A healthy first epoch moves `loss_after` **below** `loss_before`. If it rises,
-the graft is mis-scaled; the Born head is bounded to ~1% of the base logits per
-step for exactly that reason (unbounded, it reached 30% of the logit vector in
-one step and took eval loss from 2.75 to 5.50).
-
-## Windows note
-
-On Windows the CUDA DLL detach can fault *after* `graft.pt`,
-`complex_graft.pt` and `metrics.json` are written, so the process may exit
-`139` on a successful run. The driver detects the artifacts and reports success;
-on Linux / Colab the exit code is `0`. Nothing is lost — the checkpoint is
-already on disk.
-
-## Serve
-
-```bash
-# merged checkpoint (no adapter needed) -- talk to it right away
-python -m jervis.chat --model runs/jervis-4b/merged
-python -m jervis.server --backend hf --model runs/jervis-4b/merged
-```
-
-## Deploy (folder only -- NO ZIP, NO HUB)
-
-The trainer auto-builds `out/bundle/` (self-contained: `model/` + bundled
-loader code + `run.py` + `requirements.txt`) and, with `--quantize`,
-`out/bundle-4bit/`. From an existing checkpoint:
-
-```bash
-python scripts/make_bundle.py --src runs/jervis-4b/merged --quantize
-# -> dist/jervis-lite-4b/  (+ jervis-lite-4b-4bit/)
-```
-
-Hand the **folder** to anyone. They run, fully offline:
-
-```bash
-cd <folder> && pip install -r requirements.txt && python run.py
-```
-
-`run.py` sets `HF_HUB_OFFLINE=1` and loads strictly from the bundled
-folder -- the merged weights are already there, so **no causal base is
-ever downloaded at run time**. Only the four libraries come from PyPI,
-once. 0.5B stays purely conversational; only 4B is agentic
-(`--agentic` on the server).
-
-## Known issues
-
-`python -m jervis.train` currently reports `[device] cpu · float32` even though
-`torch.cuda.is_available()` is `True` in a bare interpreter, and a CPU run
-segfaults after more than a couple of optimizer steps.
-
-- 2 steps: completes, writes `graft.pt` / `complex_graft.pt` / `metrics.json`.
-- 8+ steps: `exit 139` mid-training.
-
-Verified not the cause: package imports (CUDA stays available after
-`import jervis.train`), the dtype bridge (fixed in `qsa 0.3.3` /
-`elbalor 0.2.5`), and the Born-head scale (bounded, measured 0.8% of base
-logits per step).
-
-Next diagnostic: run with `-X faulthandler` on 8 steps to get the C-level
-frame, and check whether the 4 GB card is being starved by the CUDA context
-init (the fallback to CPU happens before any allocation).
-
-## Training fix log — Jervis 4B on Kaggle T4 (2026-12-18)
-
-Full detail is in `ARCHITECTURE_SPEC.md` section 12. Nothing here replaces
-the sections above; this is the record of what broke and what fixed it.
-
-1. **NaN at the first optimizer step.** QSA adapter params were cast to fp16,
-   and AdamW eps underflowed. Fixed in `qsa-attention 0.3.9`: adapter params
-   stay float32/complex64. Jervis pins `qsa-attention>=0.3.9`.
-2. **CUDA OOM at the first optimizer step.** fp32 AdamW states for ~301M
-   trainable params did not fit a 14.56 GiB T4. Fixed with
-   `bitsandbytes.optim.PagedAdamW8bit` on CUDA (fallback: torch AdamW).
-3. **PagedAdamW8bit rejects complex64 gradients.** The complex graft has 24
-   complex params. Fixed by putting real params on `PagedAdamW8bit` and
-   complex params on plain `torch.optim.AdamW`, with one shared warmup (10%)
-   + cosine schedule.
-
-`--load-in-4bit` stays off: NecroGraft copies `nn.Linear` weights and
-quantized layers do not survive that copy.
-
-## Forward-time counterfactual in the neuron (2026-12-18, later)
-
-Full detail is in `ARCHITECTURE_SPEC.md` section 13. Appended, nothing above
-is removed.
-
-4. **C_do came from a fake probe.** The earlier fix filled C_do from
-   `train.py` with `record_intervention` on a fixed shift (`_do[:, 0] += 2.0`).
-   The forward pass of the neuron did not run rung 3 at all. Fixed in
-   `elbalor-neuron 0.2.14`: `ArchD_STDP_Linear.forward()` now abducts, applies
-   `do`, predicts with C_do and writes the counterfactual error into C_do
-   (plus a leaky belief-row override on large error). It uses only the small
-   memory subspace, so memory stays flat; the self-intervention path stays off.
-5. **Jervis pins.** `elbalor-neuron>=0.2.14` in `pyproject.toml` and the Kaggle
-   notebook. The fake probe block is removed from `jervis/train.py`. The next
-   text-only Jervis 4B training gets it from plain pip install.
-
-## Multi-GPU optimizer crash (2026-12-20, appended)
-
-6. **CUDA illegal memory access at optimizer step.** The 2xT4 Kaggle run with
-   `--multi-gpu` and `device_map="auto"` crashed at batch 330, step 55, inside
-   `bitsandbytes` `PagedAdamW8bit.sync_gpu()`. `sync_gpu()` calls
-   `torch.cuda.synchronize()` without a device argument, so it does not wait
-   for trainable layers placed on the non-current GPU. The paged-tensor race
-   ends in `cudaErrorIllegalAddress`. Fixed by using unpaged `AdamW8bit` for
-   real parameters in `jervis/train.py`; complex parameters stay on
-   `torch.optim.AdamW`. Same 8-bit state saving, no paging race.
-
-## T4 OOM at backward after unpaged optimizer switch (2026-12-20, appended)
-
-7. **CUDA OOM in backward at batch 2.** With unpaged `AdamW8bit`, the 2xT4
-   run OOMed trying to allocate 20 MiB at
-   `elbalor/activation.py` backward. Two causes:
-   - `model.enable_input_require_grads()` was called together with
-     `model.gradient_checkpointing_enable()`, but Qwen3-VL in transformers
-     4.57 ignores gradient checkpointing in its text decoder loop. Forcing
-     input grads made autograd keep a graph through all 36 frozen layers and
-     store every layer's activations. Removed both calls: only the top 6
-     grafted layers have trainable parameters, so frozen layers below them
-     build no graph.
-   - Complex parameters used `torch.optim.AdamW`, whose `exp_avg` and
-     `exp_avg_sq` are complex64: 16 bytes/param on GPU (~1.3 GB for the 24
-     complex params) at the first optimizer step. `jervis/optim.py` now has
-     `CPUOffloadAdamW`, which keeps the master weight and both moment states
-     on CPU and copies only param/grad on GPU. Its update matches
-     `torch.optim.AdamW` for complex64 and float32 (verified on CPU).
-   The training loop now drops the loss tensor right after backward so the
-   graph is released before the next forward.
-
-## T4 OOM at batch ~710 with 1024/786 settings (2026-12-20, appended)
-
-8. **CUDA OOM after batch 710 at max-len 1024, memory-window 786.** The
-   2xT4 run passed batch 710 and then OOMed on a 20 MiB allocation at
-   `elbalor/activation.py` backward (14.28 GiB allocated of 14.56 GiB). The
-   run had almost no margin left, so one long batch tipped it over.
-   - `jervis/train.py` now calls `_clear_pending(adapters)` after the
-     forward. `ComplexGQA.pending['res_phase']` is computed from the live
-     key branch and keeps part of the autograd graph alive; the diary copy
-     is already detached, so the reference is dropped before backward.
-   - The training loop logs live GPU memory every 100 batches and calls
-     `torch.cuda.empty_cache()` there.
-   - Active notebook settings change to `--max-len 768 --memory-window 512`
-     and the command sets `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`.
-     That frees ~25% of activation memory and ~30% of attention score
-     memory per grafted layer.
-
-## Non-finite loss after a clean epoch (2026-12-20, appended)
-
+# Training Jervis
+
+Governed by [`ARCHITECTURE_SPEC.md`](ARCHITECTURE_SPEC.md) (must-have,
+standing specification): exactly four PyPI packages, mechanism files
+never edited, states stay separate, AdamW pretraining / SGD(m=0.9)
+continual learning. Any training change that violates it is wrong.
+
+Two models, two purposes. Same stack, same command.
+
+| | `0.5b` | `4b` |
+|---|---|---|
+| Purpose | **conversational** — it talks | **agentic** — tool calls via `jervis.agent` |
+| Base | `Qwen/Qwen2.5-0.5B-Instruct` | `Qwen/Qwen3-4B-Instruct-2507` |
+| Agentic loop | **not used** | yes: `calc`, `time`, `eyes`, `remember`, `recall` |
+| VRAM (4-bit) | ~6 GB | ~10 GB |
+
+## What gets grafted
+
+Everything comes from `pip install`. No sibling folders, no vendored code:
+
+| Piece | Package | Class |
+|---|---|---|
+| attention | `qsa-attention` | `qsa.NematronBlock` (complex projective, memory-QSA) |
+| position | `mirror-dimension` | tag-native phase RoPE — address **and** resonance |
+| memory | `mirror-dimension` | Eternal KV, tag-addressed, layered |
+| neuron | `elbalor-neuron` | `elbalor.ElbalorNeuron` (ArchD) |
+| delta memory | `phantom-gate` | Vesper (fast, phase-turning) + Requiem (slow, exact log), reversible forget |
+| W-expansion | `necrograft` | `apply_necrograft` on attention/MLP projections |
+| LM head | local (`jervis/born.py`) | `GraftedBornHead` on the frozen Qwen head |
+
+Verify any time:
+
+```bash
+python scripts/train_jervis.py --size 4b --dry-run
+```
+
+It prints each package's version **and `__file__`**, so you can see they resolve
+to `site-packages`, not to a checkout.
+
+## Install
+
+```bash
+pip install "qsa-attention[neuron]" mirror-dimension elbalor-neuron necrograft phantom-gate
+pip install -r requirements.txt      # transformers, datasets, peft, ...
+```
+
+No version numbers to remember: the fixed builds are simply the latest on PyPI
+(`necrograft` 0.2.4, `qsa-attention` 0.3.9, `elbalor-neuron` 0.2.13,
+`mirror-dimension` 0.3.3, `phantom-gate` 1.1.0). An environment that already holds an older copy is
+the one case pip will not touch on its own — there, upgrade it:
+
+```bash
+pip install -U qsa-attention elbalor-neuron necrograft mirror-dimension phantom-gate
+```
+
+Keep `transformers>=4.44,<5` (the notebooks pin it; transformers 5.x breaks
+this training path).
+
+## Train
+
+Merge is **mandatory and on by default**: the trainer restores the best
+validated epoch, folds the graft into ONE weight set, persists the Eternal
+KV diary + sensory SNN inside `merged/`, and reloads it to prove multi-turn
+chat (`[chat]` lines, `chat_proof` + `merged_from_epoch` in `metrics.json`).
+The Whisper SNN trains **inside the same run** (a few steps/epoch) — there is
+no separate SNN process. Point `--out` at Drive on Colab so every write is
+durable from the first byte.
+
+```bash
+# conversational
+python scripts/train_jervis.py --size 0.5b
+
+# agentic (bf16; 4-bit does not survive the graft's Linear copies)
+python scripts/train_jervis.py --size 4b --no-4bit
+```
+
+Equivalent explicit command (what the driver runs):
+
+```bash
+python -m jervis.train \
+  --model Qwen/Qwen3-4B-Instruct-2507 \
+  --epochs 4 --lr 2e-4 --batch 1 --grad-accum 16 \
+  --expansion-dim 128 --variant learned --complex-graft 4 \
+  --born-head --merge --snn --out runs/jervis-4b
+python -m jervis.chat --model runs/jervis-4b/merged
+```
+
+## Grafting onto a different base
+
+Any Hugging Face **decoder** transformer with `model.layers` works:
+
+```bash
+python -m jervis.train --model <org/model> --complex-graft 4 --born-head
+```
+
+`apply_complex_graft` handles the base's dtype itself: it matches the device
+always, but keeps complex parameters complex. This matters — a plain
+`layer.to(dtype=bf16)` flattens complex64 to bf16 and the graft dies on its
+first matmul. That is fixed in `qsa-attention >= 0.3.3` and
+`elbalor-neuron >= 0.2.5`, and covered by tests in both packages. NecroMerge
+also probes on the graft's own device/dtype (`necrograft >= 0.2.3`), so
+folding a bf16 GPU model no longer dies on a CPU probe.
+
+## Optimizer protocol
+
+- **Pretraining / first data: AdamW** (`lr=1e-3`, `wd=1e-2`).
+- **Continual learning: SGD, momentum 0.9** (`lr=1e-2`).
+- **Gradient reserve: off.** During a first pretraining there is no protected
+  subspace, so nothing can be blocked and the reserve must stay empty.
+
+## Verify a run actually learned
+
+`metrics.json` records loss before and after (now scored on held-out val
+rows, so the headline delta is honest):
+
+```bash
+cat runs/<out>/metrics.json     # loss_before/after, best_epoch, merged_from_epoch, chat_proof, eternal_kv_sizes, snn
+```
+
+A healthy first epoch moves `loss_after` **below** `loss_before`. If it rises,
+the graft is mis-scaled; the Born head is bounded to ~1% of the base logits per
+step for exactly that reason (unbounded, it reached 30% of the logit vector in
+one step and took eval loss from 2.75 to 5.50).
+
+## Windows note
+
+On Windows the CUDA DLL detach can fault *after* `graft.pt`,
+`complex_graft.pt` and `metrics.json` are written, so the process may exit
+`139` on a successful run. The driver detects the artifacts and reports success;
+on Linux / Colab the exit code is `0`. Nothing is lost — the checkpoint is
+already on disk.
+
+## Serve
+
+```bash
+# merged checkpoint (no adapter needed) -- talk to it right away
+python -m jervis.chat --model runs/jervis-4b/merged
+python -m jervis.server --backend hf --model runs/jervis-4b/merged
+```
+
+## Deploy (folder only -- NO ZIP, NO HUB)
+
+The trainer auto-builds `out/bundle/` (self-contained: `model/` + bundled
+loader code + `run.py` + `requirements.txt`) and, with `--quantize`,
+`out/bundle-4bit/`. From an existing checkpoint:
+
+```bash
+python scripts/make_bundle.py --src runs/jervis-4b/merged --quantize
+# -> dist/jervis-lite-4b/  (+ jervis-lite-4b-4bit/)
+```
+
+Hand the **folder** to anyone. They run, fully offline:
+
+```bash
+cd <folder> && pip install -r requirements.txt && python run.py
+```
+
+`run.py` sets `HF_HUB_OFFLINE=1` and loads strictly from the bundled
+folder -- the merged weights are already there, so **no causal base is
+ever downloaded at run time**. Only the four libraries come from PyPI,
+once. 0.5B stays purely conversational; only 4B is agentic
+(`--agentic` on the server).
+
+## Known issues
+
+`python -m jervis.train` currently reports `[device] cpu · float32` even though
+`torch.cuda.is_available()` is `True` in a bare interpreter, and a CPU run
+segfaults after more than a couple of optimizer steps.
+
+- 2 steps: completes, writes `graft.pt` / `complex_graft.pt` / `metrics.json`.
+- 8+ steps: `exit 139` mid-training.
+
+Verified not the cause: package imports (CUDA stays available after
+`import jervis.train`), the dtype bridge (fixed in `qsa 0.3.3` /
+`elbalor 0.2.5`), and the Born-head scale (bounded, measured 0.8% of base
+logits per step).
+
+Next diagnostic: run with `-X faulthandler` on 8 steps to get the C-level
+frame, and check whether the 4 GB card is being starved by the CUDA context
+init (the fallback to CPU happens before any allocation).
+
+## Training fix log — Jervis 4B on Kaggle T4 (2026-12-18)
+
+Full detail is in `ARCHITECTURE_SPEC.md` section 12. Nothing here replaces
+the sections above; this is the record of what broke and what fixed it.
+
+1. **NaN at the first optimizer step.** QSA adapter params were cast to fp16,
+   and AdamW eps underflowed. Fixed in `qsa-attention 0.3.9`: adapter params
+   stay float32/complex64. Jervis pins `qsa-attention>=0.3.9`.
+2. **CUDA OOM at the first optimizer step.** fp32 AdamW states for ~301M
+   trainable params did not fit a 14.56 GiB T4. Fixed with
+   `bitsandbytes.optim.PagedAdamW8bit` on CUDA (fallback: torch AdamW).
+3. **PagedAdamW8bit rejects complex64 gradients.** The complex graft has 24
+   complex params. Fixed by putting real params on `PagedAdamW8bit` and
+   complex params on plain `torch.optim.AdamW`, with one shared warmup (10%)
+   + cosine schedule.
+
+`--load-in-4bit` stays off: NecroGraft copies `nn.Linear` weights and
+quantized layers do not survive that copy.
+
+## Forward-time counterfactual in the neuron (2026-12-18, later)
+
+Full detail is in `ARCHITECTURE_SPEC.md` section 13. Appended, nothing above
+is removed.
+
+4. **C_do came from a fake probe.** The earlier fix filled C_do from
+   `train.py` with `record_intervention` on a fixed shift (`_do[:, 0] += 2.0`).
+   The forward pass of the neuron did not run rung 3 at all. Fixed in
+   `elbalor-neuron 0.2.14`: `ArchD_STDP_Linear.forward()` now abducts, applies
+   `do`, predicts with C_do and writes the counterfactual error into C_do
+   (plus a leaky belief-row override on large error). It uses only the small
+   memory subspace, so memory stays flat; the self-intervention path stays off.
+5. **Jervis pins.** `elbalor-neuron>=0.2.16` in `pyproject.toml` and the Kaggle
+   notebook. The fake probe block is removed from `jervis/train.py`. The next
+   text-only Jervis 4B training gets it from plain pip install.
+
+## Multi-GPU optimizer crash (2026-12-20, appended)
+
+6. **CUDA illegal memory access at optimizer step.** The 2xT4 Kaggle run with
+   `--multi-gpu` and `device_map="auto"` crashed at batch 330, step 55, inside
+   `bitsandbytes` `PagedAdamW8bit.sync_gpu()`. `sync_gpu()` calls
+   `torch.cuda.synchronize()` without a device argument, so it does not wait
+   for trainable layers placed on the non-current GPU. The paged-tensor race
+   ends in `cudaErrorIllegalAddress`. Fixed by using unpaged `AdamW8bit` for
+   real parameters in `jervis/train.py`; complex parameters stay on
+   `torch.optim.AdamW`. Same 8-bit state saving, no paging race.
+
+## T4 OOM at backward after unpaged optimizer switch (2026-12-20, appended)
+
+7. **CUDA OOM in backward at batch 2.** With unpaged `AdamW8bit`, the 2xT4
+   run OOMed trying to allocate 20 MiB at
+   `elbalor/activation.py` backward. Two causes:
+   - `model.enable_input_require_grads()` was called together with
+     `model.gradient_checkpointing_enable()`, but Qwen3-VL in transformers
+     4.57 ignores gradient checkpointing in its text decoder loop. Forcing
+     input grads made autograd keep a graph through all 36 frozen layers and
+     store every layer's activations. Removed both calls: only the top 6
+     grafted layers have trainable parameters, so frozen layers below them
+     build no graph.
+   - Complex parameters used `torch.optim.AdamW`, whose `exp_avg` and
+     `exp_avg_sq` are complex64: 16 bytes/param on GPU (~1.3 GB for the 24
+     complex params) at the first optimizer step. `jervis/optim.py` now has
+     `CPUOffloadAdamW`, which keeps the master weight and both moment states
+     on CPU and copies only param/grad on GPU. Its update matches
+     `torch.optim.AdamW` for complex64 and float32 (verified on CPU).
+   The training loop now drops the loss tensor right after backward so the
+   graph is released before the next forward.
+
+## T4 OOM at batch ~710 with 1024/786 settings (2026-12-20, appended)
+
+8. **CUDA OOM after batch 710 at max-len 1024, memory-window 786.** The
+   2xT4 run passed batch 710 and then OOMed on a 20 MiB allocation at
+   `elbalor/activation.py` backward (14.28 GiB allocated of 14.56 GiB). The
+   run had almost no margin left, so one long batch tipped it over.
+   - `jervis/train.py` now calls `_clear_pending(adapters)` after the
+     forward. `ComplexGQA.pending['res_phase']` is computed from the live
+     key branch and keeps part of the autograd graph alive; the diary copy
+     is already detached, so the reference is dropped before backward.
+   - The training loop logs live GPU memory every 100 batches and calls
+     `torch.cuda.empty_cache()` there.
+   - Active notebook settings change to `--max-len 768 --memory-window 512`
+     and the command sets `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`.
+     That frees ~25% of activation memory and ~30% of attention score
+     memory per grafted layer.
+
+## Non-finite loss after a clean epoch (2026-12-20, appended)
+
 9. **Epoch 1 ended clean; epoch 2 slipped into a long non-finite run.** The
    light Kaggle settings got the run past the earlier OOM points, and epoch 1
    ended with a normal-looking validation loss. In epoch 2 the loss was fine at
@@ -300,20 +300,20 @@ is removed.
    - No re-architecting. These are guards and diagnostics, not a claim that the
      underlying instability source is found.
 
-
-   2xT4 run passed batch 710 and then OOMed on a 20 MiB allocation at
-   `elbalor/activation.py` backward (14.28 GiB allocated of 14.56 GiB). The
-   run had almost no margin left, so one long batch tipped it over.
-   - `jervis/train.py` now calls `_clear_pending(adapters)` after the
-     forward. `ComplexGQA.pending['res_phase']` is computed from the live
-     key branch and keeps part of the autograd graph alive; the diary copy
-     is already detached, so the reference is dropped before backward.
-   - The training loop logs live GPU memory every 100 batches and calls
-     `torch.cuda.empty_cache()` there.
-   - Active notebook settings change to `--max-len 768 --memory-window 512`
-     and the command sets `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`.
-     That frees ~25% of activation memory and ~30% of attention score
-     memory per grafted layer.
+
+   2xT4 run passed batch 710 and then OOMed on a 20 MiB allocation at
+   `elbalor/activation.py` backward (14.28 GiB allocated of 14.56 GiB). The
+   run had almost no margin left, so one long batch tipped it over.
+   - `jervis/train.py` now calls `_clear_pending(adapters)` after the
+     forward. `ComplexGQA.pending['res_phase']` is computed from the live
+     key branch and keeps part of the autograd graph alive; the diary copy
+     is already detached, so the reference is dropped before backward.
+   - The training loop logs live GPU memory every 100 batches and calls
+     `torch.cuda.empty_cache()` there.
+   - Active notebook settings change to `--max-len 768 --memory-window 512`
+     and the command sets `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`.
+     That frees ~25% of activation memory and ~30% of attention score
+     memory per grafted layer.
 
    Bad-batch snapshot (NaN diagnosis):
    - The earlier skip paths only logged "non-finite loss/logits; skipping".
