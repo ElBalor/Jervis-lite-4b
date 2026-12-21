@@ -328,6 +328,26 @@ def _clear_pending(adapters):
             pass
 
 
+def _empty_cuda_cache():
+    """Clear CUDA cache only after all GPUs finish their queued work.
+
+    With PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True, calling
+    torch.cuda.empty_cache() while the current device (cuda:0) differs
+    from another device that still has queued kernels unmaps segments
+    that are still in use (PyTorch issue #196258). The next kernel on
+    that GPU raises cudaErrorIllegalAddress. Synchronize every device
+    before the cache clear.
+    """
+    if not torch.cuda.is_available():
+        return
+    for _dev in range(torch.cuda.device_count()):
+        try:
+            torch.cuda.synchronize(_dev)
+        except Exception:  # noqa: BLE001
+            pass
+    torch.cuda.empty_cache()
+
+
 def _supervised_loss(model, ids, labels, mask, return_tensors=False):
     """Cross-entropy over supervised positions only.
 
@@ -1056,8 +1076,7 @@ def _main_inner():
                             if torch.is_floating_point(_buf):
                                 _buf.zero_()
                 del loss, _logits, _shift, _sel
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
+                _empty_cuda_cache()
                 log(f"  [nan] non-finite {_bad_note} at batch {seen+1}; skipping")
                 seen += 1
                 step_count += 1
@@ -1095,13 +1114,12 @@ def _main_inner():
                     f"gpu{i}:{torch.cuda.memory_allocated(i) / 2**30:.2f}GiB"
                     for i in range(torch.cuda.device_count()))
                 log(f"  [mem] live {_mem}")
-                torch.cuda.empty_cache()
+                _empty_cuda_cache()
             if step_count >= step_budget:
                 break
         mean = total / max(seen, 1)
         val = _eval_loss(model, val_rows, tok, device) if val_rows else None
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        _empty_cuda_cache()
         history.append({"epoch": epoch + 1, "loss": round(mean, 4),
                         "val": round(val, 4) if val is not None else None,
                         "lr": float(sched.get_last_lr()[0]),
@@ -1422,8 +1440,7 @@ def _main_inner():
                 # merged/ is saved, so release the training copy first.
                 del model
                 gc.collect()
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
+                _empty_cuda_cache()
                 from .quantize import quantize_folder
                 qdir = out / "merged-quant"
                 qinfo = quantize_folder(str(merged_dir), str(qdir), bits=4)

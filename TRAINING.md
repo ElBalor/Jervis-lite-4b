@@ -350,3 +350,20 @@ is removed.
     - The bad-batch snapshot still fires on non-finite loss or non-finite
       logits. It now receives the main-pass tensors instead of running a
       fallback forward; that fallback, when used, runs under `no_grad`.
+
+## T4 illegal memory access after batch 100 (2026-12-21, appended)
+
+11. **CUDA illegal memory access right after the batch 100 memory log.** The
+    run passed batch 100 (`gpu0:4.20GiB gpu1:11.05GiB`), then the next
+    forward on GPU 1 failed with `cudaErrorIllegalAddress`. The call right
+    after that log line was `torch.cuda.empty_cache()` while the current
+    device was `cuda:0` and GPU 1 still had queued kernels.
+    - With `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`, PyTorch
+      `empty_cache()` called from one device unmaps another device's
+      expandable segments while its work is still queued (PyTorch issue
+      #196258). The next kernel on that GPU faults.
+    - `jervis/train.py` now has `_empty_cuda_cache()`, which synchronizes
+      every CUDA device before `torch.cuda.empty_cache()`. All training-loop
+      cache clears use it.
+    - This is separate from the batch 30 OOM (item 10) and from the older
+      paged-optimizer crash (TRAINING.md item 6).
