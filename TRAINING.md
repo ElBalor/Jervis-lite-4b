@@ -367,3 +367,31 @@ is removed.
       cache clears use it.
     - This is separate from the batch 30 OOM (item 10) and from the older
       paged-optimizer crash (TRAINING.md item 6).
+
+## Epoch 2 NaN at batch 745 on the fixed code (2026-12-21, appended)
+
+12. **Second run (`faac998`) passed the old crash points, then NaN at epoch 2,
+    batch 745.** Epoch 1 finished clean (loss 1.6130, val 2.4702, `best.pt`
+    saved). Epoch 2 loss was steady near 1.11 from batch 500 to 740, then
+    batch 745 was NaN. The logit/loss skip did not recover: every later batch
+    was also NaN, because the model weights themselves had gone bad.
+    - `diag/bad_batch.pt` from batch 745: `note: loss`, `loss_scalar: nan`,
+      62 supervised positions. `supervised_logits` is NaN in all
+      4,861,952 entries. `supervised_hidden` (last hidden state, shape
+      32 x 2560) is NaN in all 81,920 entries. `born_correction` is NaN only
+      because its input hidden is NaN. `grad_norm_inf: 0.0` (grads were
+      already zeroed; the snapshot has no gradient data).
+    - So the NaN is upstream of the LM head and the born head: the last
+      hidden state is fully NaN. The step at about batch 744 pushed some
+      trainable parameter (or its optimizer state) to NaN. Gradients stayed
+      finite (no `[nan] non-finite grad norm` line), so the update itself
+      overflowed.
+    - `jervis/train.py` now checks all trainable parameters right after each
+      optimizer step. If any parameter is non-finite, it logs the parameter
+      name, saves `diag/bad_param.pt` (name, shape, dtype, bad count,
+      finite abs-max, grad norm before the step, first bad positions), and
+      stops training. `best.pt` is kept and restored as before.
+    - `jervis/train.py` also stops training after 3 non-finite batches in a
+      row instead of skipping to the end of the epoch.
+    - `kaggle/diag_bad_batch.py` now prints `diag/bad_param.pt` when it
+      exists.

@@ -92,6 +92,36 @@ def main():
     print("=" * 80)
     print("[diag] snapshot read complete")
 
+    # Optional second file: bad_param.pt is written when a parameter itself
+    # goes NaN/Inf right after an optimizer step.
+    param_snap = SNAP.parent / "bad_param.pt"
+    if param_snap.exists():
+        try:
+            pdata = torch.load(param_snap, map_location="cpu",
+                               weights_only=False)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[diag] failed to load {param_snap}: "
+                  f"{type(exc).__name__}: {exc}")
+            return
+        print("=" * 80)
+        print("[diag] bad-param snapshot")
+        print("=" * 80)
+        for key in ("epoch", "batch_idx", "batch_in_perm", "lr",
+                    "gnorm_before_step"):
+            if key in pdata:
+                print(f"  {key}: {pdata[key]}")
+        for entry in pdata.get("bad_params", []):
+            print("-" * 80)
+            print(f"  name: {entry.get('name')}")
+            print(f"  shape: {entry.get('shape')}  dtype: {entry.get('dtype')}")
+            print(f"  non_finite: {entry.get('non_finite')} / "
+                  f"{entry.get('numel')}")
+            print(f"  absmax_finite: {entry.get('absmax_finite')}")
+            print(f"  grad_norm: {entry.get('grad_norm')}")
+            print(f"  first_bad: {entry.get('first_bad')}")
+        print("=" * 80)
+        print("[diag] bad-param snapshot read complete")
+
 
 if __name__ == "__main__":
     main()

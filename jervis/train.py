@@ -962,6 +962,8 @@ def _main_inner():
     step_budget = args.max_steps or float("inf")
     step_count = 0
     _diag_state = {"captured": False}
+    _abort = False
+    _nan_streak = 0
 
     def _save_bad_batch(epoch_i, bseen, bi, lossv, note,
                         hidden=None, logits=None, sel_mask=None,
@@ -1037,8 +1039,58 @@ def _main_inner():
         except Exception:  # noqa: BLE001
             pass
 
+    def _find_nonfinite_params():
+        """Names of trainable params that already hold NaN/Inf."""
+        bad = []
+        for n, p in model.named_parameters():
+            if not p.requires_grad:
+                continue
+            d = p.detach()
+            try:
+                ok = bool(torch.isfinite(d).all().item())
+            except Exception:  # noqa: BLE001
+                ok = bool(torch.isfinite(torch.view_as_real(d)).all().item())
+            if not ok:
+                bad.append((n, p))
+        return bad
+
+    def _save_bad_param(epoch_i, bseen, bi, grad_norms, gnorm):
+        """Save the first parameters that went non-finite after a step."""
+        try:
+            ddir = out_dir / "diag"
+            ddir.mkdir(parents=True, exist_ok=True)
+            blob = {"epoch": epoch_i + 1, "batch_idx": bseen + 1,
+                    "batch_in_perm": bi,
+                    "lr": float(sched.get_last_lr()[0]),
+                    "gnorm_before_step": gnorm, "bad_params": []}
+            for n, p in _find_nonfinite_params():
+                flat = p.detach().reshape(-1)
+                if torch.is_complex(flat):
+                    mag = torch.view_as_real(flat).norm(dim=-1).float()
+                else:
+                    mag = flat.float().abs()
+                fin = torch.isfinite(mag)
+                entry = {"name": n, "shape": tuple(p.shape),
+                         "dtype": str(p.dtype),
+                         "grad_norm": float(grad_norms.get(n, float("nan"))),
+                         "non_finite": int((~fin).sum()),
+                         "numel": int(flat.numel()),
+                         "absmax_finite": (float(mag[fin].max())
+                                           if bool(fin.any()) else None),
+                         "first_bad": (~fin).nonzero(as_tuple=False)[:16]
+                         .reshape(-1).tolist()}
+                blob["bad_params"].append(entry)
+                log(f"  [diag] non-finite param after step: {n} "
+                    f"({entry['non_finite']}/{entry['numel']} bad, "
+                    f"grad_norm {entry['grad_norm']:.3e})")
+            torch.save(blob, ddir / "bad_param.pt")
+            log(f"  [diag] bad-param snapshot saved -> {ddir / 'bad_param.pt'}")
+            _diag_state["captured"] = True
+        except Exception:  # noqa: BLE001
+            pass
+
     for epoch in range(args.epochs):
-        if step_count >= step_budget:
+        if _abort or step_count >= step_budget:
             break
         perm = torch.randperm(len(train_rows)).tolist()
         total, seen = 0.0, 0
@@ -1078,11 +1130,18 @@ def _main_inner():
                 del loss, _logits, _shift, _sel
                 _empty_cuda_cache()
                 log(f"  [nan] non-finite {_bad_note} at batch {seen+1}; skipping")
+                _nan_streak += 1
                 seen += 1
                 step_count += 1
                 if step_count >= step_budget:
                     break
+                if _nan_streak >= 3:
+                    log(f"  [abort] 3 non-finite batches in a row; "
+                        f"stopping training (best.pt is kept)")
+                    _abort = True
+                    break
                 continue
+            _nan_streak = 0
             loss_scalar = loss.item()
             # Drop the check references before backward. The loss graph still
             # holds what backward needs; these extra names would only pin it
@@ -1101,6 +1160,26 @@ def _main_inner():
                 else:
                     last_gnorm = gnorm
                     _step_opt()
+                    if _find_nonfinite_params():
+                        _gn = {}
+                        for n, p in model.named_parameters():
+                            if p.grad is None or p.grad.numel() == 0:
+                                continue
+                            try:
+                                g = p.grad.detach()
+                                if torch.is_complex(g):
+                                    _gn[n] = float(g.abs().max())
+                                else:
+                                    _gn[n] = float(g.norm())
+                            except Exception:  # noqa: BLE001
+                                _gn[n] = float("nan")
+                        _save_bad_param(epoch, seen, i, _gn, gnorm)
+                        log(f"  [abort] a parameter went non-finite after "
+                            f"step at batch {seen+1}; stopping training "
+                            f"(best.pt is kept)")
+                        _zero_grad()
+                        _abort = True
+                        break
                     sched.step()
                     _zero_grad()
             total += loss_scalar
@@ -1117,6 +1196,8 @@ def _main_inner():
                 _empty_cuda_cache()
             if step_count >= step_budget:
                 break
+        if _abort:
+            break
         mean = total / max(seen, 1)
         val = _eval_loss(model, val_rows, tok, device) if val_rows else None
         _empty_cuda_cache()
