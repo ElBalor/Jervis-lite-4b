@@ -1223,7 +1223,7 @@ def _main_inner():
             _bad_note = None
             if not torch.isfinite(loss):
                 _bad_note = "loss"
-            elif loss.item() > 10.0:
+            elif loss.item() > 50.0:
                 # Extreme loss from a bad data example would blow up the
                 # gradient even after clipping. Skip it like a NaN batch.
                 _bad_note = "huge-loss"
@@ -1281,8 +1281,8 @@ def _main_inner():
                 step_count += 1
                 if step_count >= step_budget:
                     break
-                if _nan_streak >= 3:
-                    log(f"  [abort] 3 non-finite batches in a row; "
+                if _nan_streak >= 10:
+                    log(f"  [abort] 10 non-finite batches in a row; "
                         f"stopping training (best.pt is kept)")
                     _abort = True
                     break
