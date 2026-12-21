@@ -330,3 +330,23 @@ is removed.
      every tensor, including complex ones, safely.
    - The snapshot is a diagnosis aid, not a fix. The skip behavior is
      unchanged.
+
+## T4 OOM at batch 30 from the second forward pass (2026-12-21, appended)
+
+10. **CUDA OOM at batch 30, epoch 1, GPU 1 (14.51 GiB in use).** The early
+    logit-finite check added in `1c52776` ran a second full forward pass
+    every batch (`model.model(input_ids=..., attention_mask=...)`). It also
+    kept `_h`, `_shift`, `_sel_hidden` and `_logits` (all with grad) in
+    scope until the next batch. That doubled the top-layer activation graph
+    and pinned it through backward. The earlier run that reached epoch 2
+    did not have this check.
+    - `jervis/train.py` now gets the logits and the supervised hidden slice
+      from the same forward pass that builds the loss
+      (`_supervised_loss(..., return_tensors=True)`). The finite check on the
+      logits uses those tensors, so there is no extra forward and no extra
+      activation memory.
+    - The check references are cleared before backward so the graph is
+      released as before.
+    - The bad-batch snapshot still fires on non-finite loss or non-finite
+      logits. It now receives the main-pass tensors instead of running a
+      fallback forward; that fallback, when used, runs under `no_grad`.

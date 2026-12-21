@@ -328,21 +328,30 @@ def _clear_pending(adapters):
             pass
 
 
-def _supervised_loss(model, ids, labels, mask):
+def _supervised_loss(model, ids, labels, mask, return_tensors=False):
     """Cross-entropy over supervised positions only.
 
     The old path built logits for every position: batch 1 x up to 1024
     tokens x 151,936 vocab in fp32 is hundreds of MB, and on a 15 GB T4
     the 4B run OOMed in the LM head. Only answer tokens carry loss
     (prompt is -100), so run the head on those hidden states alone.
-    Same loss, far less memory."""
+    Same loss, far less memory.
+
+    With ``return_tensors=True`` also returns the logits and the supervised
+    hidden slice from THIS forward, so the training loop can check them
+    for non-finite values without a second full forward pass.
+    """
     base = getattr(model, "model", None)
     if base is None:
         out = model(input_ids=ids, attention_mask=mask)
         logits = out.logits
         labels = labels.to(logits.device)
-        return F.cross_entropy(logits[:, :-1].reshape(-1, logits.size(-1)).float(),
-                               labels[:, 1:].reshape(-1), ignore_index=-100)
+        shifted = logits[:, :-1].reshape(-1, logits.size(-1)).float()
+        loss = F.cross_entropy(shifted, labels[:, 1:].reshape(-1),
+                               ignore_index=-100)
+        if return_tensors:
+            return loss, shifted, None, None
+        return loss
     _out = base(input_ids=ids, attention_mask=mask)
     hidden = _out.last_hidden_state
     # Causal rungs now fill inside the neuron's own forward: the Elbàlor
@@ -352,13 +361,19 @@ def _supervised_loss(model, ids, labels, mask):
     shift_labels = labels[:, 1:].to(hidden.device)
     sel = shift_labels != -100
     if int(sel.sum()) == 0:
-        return hidden.sum() * 0.0
+        zero = hidden.sum() * 0.0
+        if return_tensors:
+            return zero, None, None, None
+        return zero
     lm_head = model.lm_head
     lm_dev = next(lm_head.parameters()).device
     sel_hidden = shift_hidden[sel].to(lm_dev)
     logits = lm_head(sel_hidden)
-    return F.cross_entropy(logits.float(),
+    loss = F.cross_entropy(logits.float(),
                           shift_labels[sel].to(logits.device))
+    if return_tensors:
+        return loss, logits, shift_hidden, sel
+    return loss
 
 
 def _eval_loss(model, rows, tok, device, limit=16):
@@ -944,7 +959,8 @@ def _main_inner():
                 try:
                     dec = getattr(model, "model", None)
                     if dec is not None:
-                        hh = dec(input_ids=ids, attention_mask=mask).last_hidden_state
+                        with torch.no_grad():
+                            hh = dec(input_ids=ids, attention_mask=mask).last_hidden_state
                         shift_tensor = hh[:, :-1]
                         sel_mask = labels[:, 1:] != -100
                 except Exception:  # noqa: BLE001
@@ -1012,13 +1028,26 @@ def _main_inner():
             ids, labels, mask = ids.to(device), labels.to(device), mask.to(device)
             # A carried fast state would leak the previous batch into this one.
             reset_phantom_gate(phantom)
-            loss = _supervised_loss(model, ids, labels, mask)
-            # Earlier finite check: catch a bad forward before it looks like
-            # "just a loss problem". If the supervised loss is already
-            # non-finite, skip the backward/step and do not let this batch
-            # touch the optimizer state.
+            # One forward pass only. The logits and hidden slice come back
+            # from the same pass that built the loss, so the finite check
+            # below costs no extra GPU memory. A second forward here (the
+            # old 1c52776 check) kept a second top-layer activation graph
+            # alive and OOMed the 14.56 GiB T4 at batch 30.
+            loss, _logits, _shift, _sel = _supervised_loss(
+                model, ids, labels, mask, return_tensors=True)
+            _bad_note = None
             if not torch.isfinite(loss):
-                _save_bad_batch(epoch, seen, i, float(loss.detach().cpu()), "loss")
+                _bad_note = "loss"
+            elif _logits is not None and not torch.isfinite(_logits).all():
+                # Earlier finite check: catch a NaN/Inf that appears in the
+                # head or graft correction before cross-entropy turns it into
+                # a "loss" failure.
+                _bad_note = "logits"
+            if _bad_note is not None:
+                _save_bad_batch(epoch, seen, i,
+                                float(loss.detach().cpu()), _bad_note,
+                                logits=_logits, sel_mask=_sel,
+                                shift_tensor=_shift)
                 _zero_grad()
                 # Reset ArchD state so a NaN batch does not poison later steps.
                 for _b in (ARCHD_BRANCHES or []):
@@ -1026,81 +1055,20 @@ def _main_inner():
                         for _name, _buf in list(getattr(_m, "_buffers", {}).items()):
                             if torch.is_floating_point(_buf):
                                 _buf.zero_()
-                del loss
+                del loss, _logits, _shift, _sel
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
-                log(f"  [nan] non-finite loss at batch {seen+1}; skipping")
+                log(f"  [nan] non-finite {_bad_note} at batch {seen+1}; skipping")
                 seen += 1
                 step_count += 1
                 if step_count >= step_budget:
                     break
                 continue
-            # Extra early finite check on the logits themselves. This is meant
-            # to catch a NaN/Inf that appears in the head or graft correction
-            # before cross-entropy turns it into a "loss" failure.
-            try:
-                _out = getattr(model, "model", None)
-                if _out is not None:
-                    _h = _out(input_ids=ids, attention_mask=mask).last_hidden_state
-                    _shift = _h[:, :-1]
-                    _lab = labels[:, 1:].to(_h.device)
-                    _sel = _lab != -100
-                    if int(_sel.sum()) > 0:
-                        _lm = model.lm_head
-                        _ld = next(_lm.parameters()).device
-                        _sel_hidden = _shift[_sel].to(_ld)
-                        _logits = _lm(_sel_hidden)
-                        if not torch.isfinite(_logits).all():
-                            _save_bad_batch(epoch, seen, i,
-                                            float(loss.detach().cpu()), "logits",
-                                            logits=_logits, sel_mask=_sel,
-                                            shift_tensor=_shift)
-                            _zero_grad()
-                            for _b in (ARCHD_BRANCHES or []):
-                                for _m in (_b.mlp.fc1, _b.mlp.fc2):
-                                    for _name, _buf in list(getattr(_m, "_buffers", {}).items()):
-                                        if torch.is_floating_point(_buf):
-                                            _buf.zero_()
-                            del loss
-                            if torch.cuda.is_available():
-                                torch.cuda.empty_cache()
-                            log(f"  [nan] non-finite logits at batch {seen+1}; skipping")
-                            seen += 1
-                            step_count += 1
-                            if step_count >= step_budget:
-                                break
-                            continue
-                else:
-                    # Fallback: no separate HF decoder attr -- use model.lm_head
-                    # directly on the supervised hidden slice the same way the
-                    # main loss path does.
-                    _h = model(input_ids=ids, attention_mask=mask)
-                    if hasattr(_h, "logits"):
-                        _logits = _h.logits
-                    else:
-                        _logits = _h
-                    if not torch.isfinite(_logits).all():
-                        _save_bad_batch(epoch, seen, i,
-                                        float(loss.detach().cpu()), "logits",
-                                        logits=_logits)
-                        _zero_grad()
-                        for _b in (ARCHD_BRANCHES or []):
-                            for _m in (_b.mlp.fc1, _b.mlp.fc2):
-                                for _name, _buf in list(getattr(_m, "_buffers", {}).items()):
-                                    if torch.is_floating_point(_buf):
-                                        _buf.zero_()
-                        del loss
-                        if torch.cuda.is_available():
-                            torch.cuda.empty_cache()
-                        log(f"  [nan] non-finite logits at batch {seen+1}; skipping")
-                        seen += 1
-                        step_count += 1
-                        if step_count >= step_budget:
-                            break
-                        continue
-            except Exception:  # noqa: BLE001 - never let diagnostics kill training
-                pass
             loss_scalar = loss.item()
+            # Drop the check references before backward. The loss graph still
+            # holds what backward needs; these extra names would only pin it
+            # through the next iteration if left in scope.
+            _logits = _shift = _sel = None
             _clear_pending(adapters)
             (loss / args.grad_accum).backward()
             # Drop the loss reference so the autograd graph (and its saved
