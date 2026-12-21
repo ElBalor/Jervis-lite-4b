@@ -96,7 +96,7 @@ for child in sorted(DRIVE_ROOT.iterdir())[:20]:
     md(P("""
 ## 2. Install the stack
 
-`necrograft>=0.2.4` / `qsa-attention>=0.3.9` / `elbalor-neuron>=0.2.15` /
+`necrograft>=0.2.4` / `qsa-attention>=0.3.9` / `elbalor-neuron>=0.2.16` /
 `mirror-dimension>=0.3.3` / `phantom-gate>=1.1.0`: the graft is born on the base layer's device,
 NecroMerge probes on the graft's own device/dtype (so a bf16 GPU merge no
 longer dies on a CPU probe), the complex path keeps its imaginary part
@@ -114,7 +114,7 @@ You do not need to remember those numbers — they are simply the latest.
 
     code("""
 !pip install -q "transformers>=4.44,<5" "accelerate>=0.33" "peft>=0.11" safetensors bitsandbytes matplotlib
-!pip install -q "qsa-attention>=0.3.9" "elbalor-neuron>=0.2.15" "mirror-dimension>=0.3.3" "necrograft>=0.2.4" "phantom-gate>=1.1.0"
+!pip install -q "qsa-attention>=0.3.9" "elbalor-neuron>=0.2.16" "mirror-dimension>=0.3.3" "necrograft>=0.2.4" "phantom-gate>=1.1.0"
 !python -c "import qsa, elbalor, mirror_dimension, necrograft as n, phantom_gate as pg; print('qsa', qsa.__version__); print('elbalor', elbalor.__version__); print('mirror_dimension', mirror_dimension.__version__); print('necrograft', n.__version__); print('phantom_gate', pg.__version__)"
 """)
 
