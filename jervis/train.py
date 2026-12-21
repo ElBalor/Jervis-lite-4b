@@ -1213,6 +1213,10 @@ def _main_inner():
             _bad_note = None
             if not torch.isfinite(loss):
                 _bad_note = "loss"
+            elif loss.item() > 10.0:
+                # Extreme loss from a bad data example would blow up the
+                # gradient even after clipping. Skip it like a NaN batch.
+                _bad_note = "huge-loss"
             elif _logits is not None and not torch.isfinite(_logits).all():
                 # Earlier finite check: catch a NaN/Inf that appears in the
                 # head or graft correction before cross-entropy turns it into
