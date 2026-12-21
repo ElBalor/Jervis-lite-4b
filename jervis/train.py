@@ -655,6 +655,10 @@ def _main_inner():
                          "plain weights (bitsandbytes) so anyone can "
                          "deploy inference on limited hardware. The "
                          "full-precision merged/ stays the source of truth.")
+    ap.add_argument("--grpo", action="store_true", default=False,
+                    help="after training+merge, run GRPO reinforcement "
+                         "on identity/routing using the merged model. "
+                         "Generates grpo_winners.jsonl for retraining.")
     ap.add_argument("--max-len", type=int, default=512)
     ap.add_argument("--max-steps", type=int, default=0,
                     help="cap optimizer steps (CPU smoke test)")
@@ -1707,6 +1711,8 @@ def _main_inner():
             hist = []
             ok = True
             for q in ("Who are you?",
+                      "Who created you?",
+                      "What is your name?",
                       "Remember this: my name is Elbalar.",
                       "What is my name?"):
                 reply = brain.answer(q, history=hist)
@@ -1747,6 +1753,30 @@ def _main_inner():
         else:
             log("[eternal-kv] chat proof did not run; skipping diary flush")
         metrics["eternal_kv_flushed_files"] = len(saved)
+
+        # GRPO reinforcement: run group sampling on the merged model to
+        # generate positive-advantage training rows. These can be used
+        # for a second SFT pass to reinforce identity and routing.
+        metrics["grpo"] = None
+        if args.grpo and merged_dir is not None:
+            try:
+                log("[grpo] running group sampling on merged model...")
+                import subprocess, sys as _sys
+                _grpo_out = out / "grpo_winners.jsonl"
+                _cmd = [_sys.executable, str(pathlib.Path(__file__).resolve().parent.parent / "scripts" / "train_grpo_think.py"),
+                        "--model", str(merged_dir),
+                        "--data", str(pathlib.Path(__file__).resolve().parent.parent / "data" / "jervis_grpo.jsonl"),
+                        "--out", str(_grpo_out),
+                        "--limit", "50", "--group", "4"]
+                _r = subprocess.run(_cmd, capture_output=True, text=True, timeout=3600)
+                if _r.returncode == 0:
+                    _n = sum(1 for _ in open(_grpo_out)) if _grpo_out.exists() else 0
+                    metrics["grpo"] = {"winners": _n, "path": str(_grpo_out)}
+                    log(f"[grpo] { _n} positive-advantage rows -> {_grpo_out}")
+                else:
+                    log(f"[grpo] WARNING grpo failed: {_r.stderr[-500:]}")
+            except Exception as exc:  # noqa: BLE001
+                log(f"[grpo] WARNING grpo failed ({type(exc).__name__}: {exc})")
 
         # Deploy bundle: the self-contained folder anyone can take and run
         # offline (model/ + loader code + run.py + requirements.txt).

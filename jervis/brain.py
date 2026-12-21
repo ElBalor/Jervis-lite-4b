@@ -882,7 +882,7 @@ class HFBrain:
         if image is not None and getattr(self, "is_vl", False):
             ids = self.tok(text=text, images=image, return_tensors="pt").to(self.device)
         else:
-            ids = self.tok(text, return_tensors="pt").to(self.device)
+            ids = self.tok(text=text, return_tensors="pt").to(self.device)
         with self.torch.no_grad():
             out = self.model.generate(**ids, max_new_tokens=self.max_new_tokens,
                                       do_sample=True, temperature=0.7,
@@ -905,7 +905,7 @@ class HFBrain:
         messages.append({"role": "user", "content": query})
         text = self.tok.apply_chat_template(messages, tokenize=False,
                                             add_generation_prompt=True)
-        ids = self.tok(text, return_tensors="pt").to(self.device)
+        ids = self.tok(text=text, return_tensors="pt").to(self.device)
         with self.torch.no_grad():
             out = self.model.generate(**ids, max_new_tokens=self.max_new_tokens,
                                       do_sample=True, temperature=0.7,
