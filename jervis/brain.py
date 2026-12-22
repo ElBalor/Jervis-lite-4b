@@ -887,7 +887,7 @@ class HFBrain:
             out = self.model.generate(**ids, max_new_tokens=self.max_new_tokens,
                                       do_sample=True, temperature=0.7,
                                       top_p=0.9,
-                                      pad_token_id=getattr(self.tok, "eos_token_id", None))
+                                      pad_token_id=getattr(self.tok, "eos_token_id", None) or getattr(getattr(self.tok, "tokenizer", None), "eos_token_id", None))
         reply = self.tok.decode(out[0][ids["input_ids"].shape[-1]:],
                                 skip_special_tokens=True)
         return sanitize(reply.strip())
@@ -910,7 +910,7 @@ class HFBrain:
             out = self.model.generate(**ids, max_new_tokens=self.max_new_tokens,
                                       do_sample=True, temperature=0.7,
                                       top_p=0.9,
-                                      pad_token_id=self.tok.eos_token_id)
+                                      pad_token_id=getattr(self.tok, 'eos_token_id', None) or getattr(getattr(self.tok, 'tokenizer', None), 'eos_token_id', None))
         reply = self.tok.decode(out[0][ids["input_ids"].shape[-1]:],
                                 skip_special_tokens=True)
         thinking, visible = extract_thinking(reply.strip())
