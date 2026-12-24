@@ -719,8 +719,8 @@ def _main_inner():
         # Auto-detect if path doesn't exist
         _rp = pathlib.Path(args.resume_from)
         if not (_rp.is_dir() and (_rp / "config.json").exists()):
-            for fallback in ["/kaggle/working/jervis-run/merged",
-                             "/kaggle/input/datasets/hylelyaka/jervis-lite"]:
+            for fallback in ["/kaggle/input/datasets/hylelyaka/jervis-lite",
+                             "/kaggle/working/jervis-run/merged"]:
                 _fp = pathlib.Path(fallback)
                 if _fp.is_dir() and (_fp / "config.json").exists():
                     args.resume_from = fallback

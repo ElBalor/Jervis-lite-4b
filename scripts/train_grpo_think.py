@@ -47,8 +47,8 @@ def main():
     # Auto-detect model path if it doesn't exist locally
     if args.model and not (pathlib.Path(args.model).is_dir() 
                            and (pathlib.Path(args.model) / "config.json").exists()):
-        for fallback in ["/kaggle/working/jervis-run/merged",
-                         "/kaggle/input/datasets/hylelyaka/jervis-lite"]:
+        for fallback in ["/kaggle/input/datasets/hylelyaka/jervis-lite",
+                         "/kaggle/working/jervis-run/merged"]:
             fp = pathlib.Path(fallback)
             if fp.is_dir() and (fp / "config.json").exists():
                 args.model = fallback
