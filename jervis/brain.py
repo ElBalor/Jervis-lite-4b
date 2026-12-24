@@ -505,7 +505,8 @@ class HFBrain:
         # folder exists, NEVER touch the network: load strictly from disk
         # (deploy bundles also set HF_HUB_OFFLINE=1 in run.py).
         self.model_path = model_path
-        _local = pathlib.Path(str(model_path)).is_dir()
+        _p = pathlib.Path(str(model_path))
+        _local = _p.is_dir() and (_p / "config.json").exists()
         _lfo = True if _local else local_files_only
         self.tok = _TokCls.from_pretrained(model_path, local_files_only=_lfo)
         _t = getattr(self.tok, "tokenizer", self.tok)
@@ -928,15 +929,16 @@ def _weights_available(model_path):
         return False
 
 
-def build_brain(backend="auto", model=BACKBONE_ID, adapter=None):
+def build_brain(backend="auto", model=BACKBONE_ID, adapter=None,
+                 local_files_only=False):
     """Return (brain, description). Never silently pretends to be the 4B."""
     if backend == "retrieval":
         return RetrievalBrain(), "retrieval (no weights, persona-grounded)"
     if backend == "hf":
-        return HFBrain(model, adapter), f"hf ({model})"
+        return HFBrain(model, adapter, local_files_only=local_files_only), f"hf ({model})"
     if _weights_available(model) or adapter:
         try:
-            return HFBrain(model, adapter), f"hf ({model})"
+            return HFBrain(model, adapter, local_files_only=local_files_only), f"hf ({model})"
         except Exception as exc:  # noqa: BLE001 - fall back, report why
             return RetrievalBrain(), f"retrieval (hf failed: {type(exc).__name__})"
     return RetrievalBrain(), "retrieval (4B weights not present locally)"

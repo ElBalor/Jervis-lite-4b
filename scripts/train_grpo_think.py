@@ -56,8 +56,10 @@ def main():
         return 0
 
     from jervis.brain import build_brain
+    _lfo = True if args.model and pathlib.Path(args.model).is_dir()             and (pathlib.Path(args.model) / "config.json").exists() else False
     brain, desc = build_brain("hf" if args.model else "auto",
-                              args.model or "Qwen/Qwen3-4B-Instruct-2507")
+                              args.model or "Qwen/Qwen3-4B-Instruct-2507",
+                              local_files_only=_lfo)
     print("brain:", desc)
     agent = JervisAgent(brain)
     rows = load_rows(args.data, args.limit)
