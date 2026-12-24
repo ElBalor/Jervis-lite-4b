@@ -717,7 +717,11 @@ def _main_inner():
     # trained graft weights instead of starting from zero-init.
     if args.resume_from:
         args.model = args.resume_from
+        args.local_files_only = True
         log(f"[resume] continuing from {args.resume_from}")
+    # Auto-detect local model path (for --model pointing to a folder)
+    if pathlib.Path(str(args.model)).is_dir() and (pathlib.Path(str(args.model)) / "config.json").exists():
+        args.local_files_only = True
     log(f"[backbone] {args.model}")
     tok = _TokCls.from_pretrained(args.model,
                                   local_files_only=args.local_files_only)
