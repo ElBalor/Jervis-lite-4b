@@ -44,6 +44,16 @@ def main():
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
+    # Auto-detect model path if it doesn't exist locally
+    if args.model and not (pathlib.Path(args.model).is_dir() 
+                           and (pathlib.Path(args.model) / "config.json").exists()):
+        for fallback in ["/kaggle/working/jervis-run/merged",
+                         "/kaggle/input/datasets/hylelyaka/jervis-lite"]:
+            fp = pathlib.Path(fallback)
+            if fp.is_dir() and (fp / "config.json").exists():
+                args.model = fallback
+                break
+
     if args.dry_run:
         demo_out = {"reply": "437.", "mode": "tool",
                     "trace": [{"step": "tool", "tool": "calc", "args": {"expr": "23*19"}, "ok": True, "result": 437}]}

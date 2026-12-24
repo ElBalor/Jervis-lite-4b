@@ -716,6 +716,15 @@ def _main_inner():
     # Resume from a merged model: use it as the backbone and load
     # trained graft weights instead of starting from zero-init.
     if args.resume_from:
+        # Auto-detect if path doesn't exist
+        _rp = pathlib.Path(args.resume_from)
+        if not (_rp.is_dir() and (_rp / "config.json").exists()):
+            for fallback in ["/kaggle/working/jervis-run/merged",
+                             "/kaggle/input/datasets/hylelyaka/jervis-lite"]:
+                _fp = pathlib.Path(fallback)
+                if _fp.is_dir() and (_fp / "config.json").exists():
+                    args.resume_from = fallback
+                    break
         args.model = args.resume_from
         args.local_files_only = True
         log(f"[resume] continuing from {args.resume_from}")
