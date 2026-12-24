@@ -977,20 +977,20 @@ def _main_inner():
         # phantom_gate
         _pg = _rd / "phantom_gate.pt"
         if _pg.exists() and phantom:
-            from .phantom_graft import load_phantom_gate
-            _branches = load_phantom_gate(model, str(_rd))
+            _blob = torch.load(_pg, map_location="cpu")
             for i, b in enumerate(phantom):
-                if i < len(_branches):
-                    b.load_state_dict(_branches[i].state_dict())
+                key = f"branch{i}"
+                if key in _blob.get("state", {}):
+                    b.load_state_dict(_blob["state"][key])
             log(f"[resume] loaded phantom_gate from {_pg}")
         # archd_branch
         _ab = _rd / "archd_branch.pt"
         if _ab.exists() and archd:
-            from elbalor import load_archd_branch
-            _branches = load_archd_branch(model, str(_rd))
+            _blob = torch.load(_ab, map_location="cpu")
             for i, b in enumerate(archd):
-                if i < len(_branches):
-                    b.load_state_dict(_branches[i].state_dict())
+                key = f"branch{i}"
+                if key in _blob.get("state", {}):
+                    b.load_state_dict(_blob["state"][key])
             log(f"[resume] loaded archd_branch from {_ab}")
         # born_head
         _bh = _rd / "born_head.pt"
