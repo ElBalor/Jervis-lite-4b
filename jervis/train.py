@@ -566,6 +566,10 @@ python -m jervis.server --backend hf --model <this folder>
 def _main_inner():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default=BACKBONE_ID)
+    ap.add_argument("--resume-from", default="",
+                    help="path to a merged model folder to continue training "
+                         "from (loads trained grafts + eternal KV instead of "
+                         "starting from the base model)")
     ap.add_argument("--data", default=str(DATA))
     ap.add_argument("--extra-data", action="append", default=[],
                     help="extra SFT files, e.g. data/routing_sft.jsonl for the 4B agent")
@@ -709,6 +713,11 @@ def _main_inner():
         log("[data] building the 100 pairs")
         build()
 
+    # Resume from a merged model: use it as the backbone and load
+    # trained graft weights instead of starting from zero-init.
+    if args.resume_from:
+        args.model = args.resume_from
+        log(f"[resume] continuing from {args.resume_from}")
     log(f"[backbone] {args.model}")
     tok = _TokCls.from_pretrained(args.model,
                                   local_files_only=args.local_files_only)
@@ -952,6 +961,59 @@ def _main_inner():
                 f"({type(exc).__name__}: {exc}); continuing without SNN.")
             for ln in traceback.format_exc().splitlines():
                 log("    " + ln)
+
+    # Resume: load trained graft weights from the merged folder.
+    if args.resume_from:
+        _rd = pathlib.Path(args.resume_from)
+        # complex_graft
+        _cg = _rd / "complex_graft.pt"
+        if _cg.exists() and adapters:
+            _meta = torch.load(_cg, map_location="cpu")
+            for i, layer in enumerate(adapters):
+                key = f"layer{i}"
+                if key in _meta.get("state", {}):
+                    layer.adapter.load_state_dict(_meta["state"][key])
+            log(f"[resume] loaded complex_graft from {_cg}")
+        # phantom_gate
+        _pg = _rd / "phantom_gate.pt"
+        if _pg.exists() and phantom:
+            from .phantom_graft import load_phantom_gate
+            _branches = load_phantom_gate(model, str(_rd))
+            for i, b in enumerate(phantom):
+                if i < len(_branches):
+                    b.load_state_dict(_branches[i].state_dict())
+            log(f"[resume] loaded phantom_gate from {_pg}")
+        # archd_branch
+        _ab = _rd / "archd_branch.pt"
+        if _ab.exists() and archd:
+            from elbalor import load_archd_branch
+            _branches = load_archd_branch(model, str(_rd))
+            for i, b in enumerate(archd):
+                if i < len(_branches):
+                    b.load_state_dict(_branches[i].state_dict())
+            log(f"[resume] loaded archd_branch from {_ab}")
+        # born_head
+        _bh = _rd / "born_head.pt"
+        if _bh.exists() and born is not None:
+            _meta = torch.load(_bh, map_location="cpu")
+            born.down.load_state_dict(_meta["down"])
+            born.up.load_state_dict(_meta["up"])
+            born.alpha.data.copy_(_meta["alpha"].to(born.alpha.device, born.alpha.dtype))
+            log(f"[resume] loaded born_head from {_bh}")
+        # eternal_kv diary
+        _ekv = _rd / "eternal_kv"
+        if _ekv.exists() and diaries:
+            for mem in diaries:
+                try:
+                    mem.load(str(_ekv))
+                except Exception as _e:
+                    log(f"[resume] eternal_kv load failed: {_e}")
+            log(f"[resume] loaded eternal_kv from {_ekv}")
+        # sensory encoder
+        _sp = _rd / "sensory.pt"
+        if _sp.exists() and sensory is not None:
+            sensory.load_state_dict(torch.load(_sp, map_location="cpu"))
+            log(f"[resume] loaded sensory from {_sp}")
 
     stats = parameter_report(model)
     log(f"[params] trainable {stats['trainable']:,} / {stats['total']:,} "
