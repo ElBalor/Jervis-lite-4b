@@ -109,8 +109,11 @@ def main():
                 out = agent.run(user, history=history)
                 sc = score_grpo(row["checks"], out, agent.last_thinking)
                 group.append((sc, out))
-            adv = group_advantages([g[0]["total"] for g in group])
-            totals.append(max(g[0]["total"] for g in group))
+            _scores = [g[0]["total"] for g in group]
+            adv = group_advantages(_scores)
+            totals.append(max(_scores))
+            print(f"  prompt {i}: scores={[round(s,3) for s in _scores]} "
+                  f"best={max(_scores):.3f} adv={[round(a,3) for a in adv]}", flush=True)
             for (sc, out), a in zip(group, adv):
                 if a > 0:
                     _reply = out.get("reply", "")
@@ -118,6 +121,7 @@ def main():
                     _has_rep = any(_words[i] == _words[i+1] == _words[i+2]
                                    for i in range(len(_words) - 2))
                     if _has_rep:
+                        print(f"    SKIP (repetitive): {_reply[:80]}", flush=True)
                         continue  # hard filter: skip repetitive winners
                     w = {
                         "messages": msgs + [{"role": "assistant", "content": out.get("reply", "")}],
