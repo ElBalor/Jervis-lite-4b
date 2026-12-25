@@ -5,7 +5,8 @@ group of agent runs from the model, scores each with jervis.reward.score_grpo
 (decision, args, answer, honesty, style), computes group-relative advantages
 and keeps the positive-advantage winners as SFT rows for the policy step.
 
-It never fabricates numbers: it prints the measured rewards it got.
+Writes winners incrementally (flush after each prompt) and supports --resume
+to skip already-processed prompts after a Kaggle disconnect.
 
 Usage:
     python scripts/train_grpo_think.py --dry-run
@@ -42,10 +43,12 @@ def main():
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--group", type=int, default=4)
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--resume", action="store_true",
+                    help="resume from existing out file, skip already-processed prompts")
     args = ap.parse_args()
 
     # Auto-detect model path if it doesn't exist locally
-    if args.model and not (pathlib.Path(args.model).is_dir() 
+    if args.model and not (pathlib.Path(args.model).is_dir()
                            and (pathlib.Path(args.model) / "config.json").exists()):
         for fallback in ["/kaggle/input/datasets/hylelyaka/jervis-lite",
                          "/kaggle/working/jervis-run/merged"]:
@@ -75,36 +78,56 @@ def main():
     rows = load_rows(args.data, args.limit)
     print(f"prompts: {len(rows)}  group: {args.group}")
 
-    winners = []
-    totals = []
-    for i, row in enumerate(rows, 1):
-        msgs = row["messages"]
-        user = msgs[-1]["content"]
-        history = msgs[:-1]
-        group = []
-        for _ in range(args.group):
-            out = agent.run(user, history=history)
-            sc = score_grpo(row["checks"], out, agent.last_thinking)
-            group.append((sc, out))
-        adv = group_advantages([g[0]["total"] for g in group])
-        totals.append(max(g[0]["total"] for g in group))
-        for (sc, out), a in zip(group, adv):
-            if a > 0:
-                winners.append({
-                    "messages": msgs + [{"role": "assistant", "content": out.get("reply", "")}],
-                    "id": row["id"], "block": row["block"],
-                    "reward": sc["total"], "parts": sc["parts"], "advantage": a,
-                    "mode": out.get("mode"), "trace": out.get("trace") or [],
-                })
-        if i % 10 == 0 or i == len(rows):
-            print(f"  {i}/{len(rows)} done, mean best reward so far "
-                  f"{sum(totals)/len(totals):.3f}", flush=True)
-
     out_path = pathlib.Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    with out_path.open("w", encoding="utf-8") as fh:
-        for w in winners:
-            fh.write(json.dumps(w, ensure_ascii=False) + "\n")
+
+    # Resume: load already-processed prompt ids
+    done_ids = set()
+    winners = []
+    totals = []
+    if args.resume and out_path.exists():
+        for ln in out_path.read_text(encoding="utf-8").splitlines():
+            if ln.strip():
+                w = json.loads(ln)
+                winners.append(w)
+                done_ids.add(w.get("id"))
+        print(f"  resuming: {len(done_ids)} prompts already done, "
+              f"{len(winners)} winners loaded", flush=True)
+
+    # Open in append mode for incremental writes
+    fh = out_path.open("a", encoding="utf-8")
+    try:
+        for i, row in enumerate(rows, 1):
+            if row["id"] in done_ids:
+                print(f"  {i}/{len(rows)} skip (already done)", flush=True)
+                continue
+            msgs = row["messages"]
+            user = msgs[-1]["content"]
+            history = msgs[:-1]
+            group = []
+            for _ in range(args.group):
+                out = agent.run(user, history=history)
+                sc = score_grpo(row["checks"], out, agent.last_thinking)
+                group.append((sc, out))
+            adv = group_advantages([g[0]["total"] for g in group])
+            totals.append(max(g[0]["total"] for g in group))
+            for (sc, out), a in zip(group, adv):
+                if a > 0:
+                    w = {
+                        "messages": msgs + [{"role": "assistant", "content": out.get("reply", "")}],
+                        "id": row["id"], "block": row["block"],
+                        "reward": sc["total"], "parts": sc["parts"], "advantage": a,
+                        "mode": out.get("mode"), "trace": out.get("trace") or [],
+                    }
+                    winners.append(w)
+                    fh.write(json.dumps(w, ensure_ascii=False) + "\n")
+                    fh.flush()
+            if i % 10 == 0 or i == len(rows):
+                print(f"  {i}/{len(rows)} done, mean best reward so far "
+                      f"{sum(totals)/len(totals):.3f}", flush=True)
+    finally:
+        fh.close()
+
     print(f"wrote {len(winners)} positive-advantage rows -> {out_path}")
     print("next: fine-tune on winners with jervis.train (SFT export), then merge + quantize")
     return 0
