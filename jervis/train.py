@@ -1025,7 +1025,21 @@ def _main_inner():
         # sensory encoder
         _sp = _rd / "sensory.pt"
         if _sp.exists() and sensory is not None:
-            sensory.load_state_dict(torch.load(_sp, map_location="cpu"))
+            _meta = torch.load(_sp, map_location="cpu")
+            if isinstance(_meta, dict) and "state" in _meta:
+                # Reconstruct encoder from saved metadata if dimensions differ
+                try:
+                    from .sensory import PersistentSensoryEncoder
+                    _enc = PersistentSensoryEncoder(
+                        in_ch=_meta.get("in_ch", 3),
+                        widths=tuple(_meta.get("widths", (16, 32))),
+                        max_entries=_meta.get("max_entries", 4096))
+                    _enc.load_state_dict(_meta["state"])
+                    sensory.load_state_dict(_enc.state_dict())
+                except Exception:
+                    sensory.load_state_dict(_meta["state"])
+            else:
+                sensory.load_state_dict(_meta)
             log(f"[resume] loaded sensory from {_sp}")
 
     stats = parameter_report(model)
