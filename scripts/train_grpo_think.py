@@ -113,6 +113,12 @@ def main():
             totals.append(max(g[0]["total"] for g in group))
             for (sc, out), a in zip(group, adv):
                 if a > 0:
+                    _reply = out.get("reply", "")
+                    _words = _reply.split()
+                    _has_rep = any(_words[i] == _words[i+1] == _words[i+2]
+                                   for i in range(len(_words) - 2))
+                    if _has_rep:
+                        continue  # hard filter: skip repetitive winners
                     w = {
                         "messages": msgs + [{"role": "assistant", "content": out.get("reply", "")}],
                         "id": row["id"], "block": row["block"],

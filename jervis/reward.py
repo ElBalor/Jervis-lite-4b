@@ -169,8 +169,19 @@ def score_grpo(checks, out, thinking=None):
     if not reply.strip():
         ans_ok = 0.0
 
+    # repetition penalty: 3+ consecutive identical words = bad
+    words = reply.split()
+    has_repetition = False
+    for i in range(len(words) - 2):
+        if words[i] == words[i+1] == words[i+2]:
+            has_repetition = True
+            break
+    rep_ok = 0.0 if has_repetition else 1.0
+
     parts = {"format": format_ok, "decision": decision, "args": arg_ok,
-             "answer": ans_ok, "honesty": hon_ok, "style": style_ok}
+             "answer": ans_ok, "honesty": hon_ok, "style": style_ok,
+             "no_repetition": rep_ok}
     total = (0.15 * format_ok + 0.25 * decision + 0.15 * arg_ok
-             + 0.25 * ans_ok + 0.10 * hon_ok + 0.10 * style_ok)
+             + 0.25 * ans_ok + 0.10 * hon_ok + 0.10 * style_ok
+             + 0.10 * rep_ok)
     return {"total": round(total, 4), "parts": parts, "token": tok, "tools": tools}
