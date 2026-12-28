@@ -50,7 +50,7 @@ REQUIREMENTS = (
     "qsa-attention>=0.3.9",
     "elbalor-neuron>=0.2.16",
     "mirror-dimension>=0.3.3",
-    "phantom-gate>=1.0.0",
+    "phantom-gate>=1.1.0",
     "bitsandbytes  # only needed for the 4-bit copy",
 )
 
