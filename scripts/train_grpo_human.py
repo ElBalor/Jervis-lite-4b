@@ -162,23 +162,38 @@ def main():
                 text = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
                 inputs = tok(text=text, return_tensors="pt").to(device)
                 eos_id = getattr(tok, "eos_token_id", None) or getattr(getattr(tok, "tokenizer", None), "eos_token_id", None)
-                output = model.generate(**inputs, max_new_tokens=200, do_sample=True, temperature=0.5, top_p=0.85, repetition_penalty=1.3, pad_token_id=eos_id, eos_token_id=eos_id)
+                output = model.generate(**inputs, max_new_tokens=200, do_sample=True, temperature=0.7, top_p=0.9, pad_token_id=eos_id, eos_token_id=eos_id)
                 resp = tok.decode(output[0][inputs["input_ids"].shape[-1]:], skip_special_tokens=True)
             responses.append(resp)
             print(f"\n  [{g+1}] {resp}\n")
 
-        # Human scoring
-        scores = []
-        for g in range(args.group):
-            while True:
+        # File-based scoring: read from scores file if exists
+        scores_file = pathlib.Path(args.out) / "scores.json"
+        scores = None
+        if scores_file.exists():
+            try:
+                data = json.loads(scores_file.read_text())
+                if str(idx) in data:
+                    scores = data[str(idx)]
+                    print(f"  Using scores from file: {scores}")
+            except Exception:
+                pass
+        if scores is None:
+            # Generate responses file and exit for offline scoring
+            resp_file = pathlib.Path(args.out) / "responses.json"
+            resp_file.parent.mkdir(parents=True, exist_ok=True)
+            existing = {}
+            if resp_file.exists():
                 try:
-                    s = float(input(f"  Score response {g+1} (0-1): "))
-                    if 0 <= s <= 1:
-                        scores.append(s)
-                        break
-                    print("  Must be 0-1")
-                except ValueError:
-                    print("  Enter a number 0-1")
+                    existing = json.loads(resp_file.read_text())
+                except Exception:
+                    existing = {}
+            existing[str(idx)] = {"prompt": prompt, "responses": responses}
+            resp_file.write_text(json.dumps(existing, indent=2, ensure_ascii=False))
+            print(f"  Responses saved to {resp_file}")
+            print(f"  Create {scores_file} with: {{{chr(34)}{idx}{chr(34)}: [0.0, 0.0, 0.0, 0.0]}}")
+            print("  Then re-run this script.")
+            return
 
         # Compute advantages
         advs = group_advantages(scores)
