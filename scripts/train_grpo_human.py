@@ -300,7 +300,10 @@ def main():
             if abs(adv) < 1e-6:
                 continue
             optimizer.zero_grad()
-            log_prob = get_log_prob(model, tok, prompt, responses[g], device)
+            # Compute log prob on CPU to avoid OOM (activations stored in RAM instead of VRAM)
+            model.to("cpu")
+            log_prob = get_log_prob(model, tok, prompt, responses[g], "cpu")
+            model.to("cuda")
             loss = -adv * log_prob
             loss.backward()
             optimizer.step()
