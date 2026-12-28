@@ -132,8 +132,15 @@ def get_log_prob(model, tok, prompt_text, response_text, device):
     full = prompt_text_fmt + response_text
     proc = tok(text=full, return_tensors="pt").to(device)
     prompt_proc = tok(text=prompt_text_fmt, return_tensors="pt").to(device)
+    # Truncate to 512 tokens to reduce activation memory
+    if proc.input_ids.shape[1] > 512:
+        proc.input_ids = proc.input_ids[:, -512:]
+        proc.attention_mask = proc.attention_mask[:, -512:]
+        prompt_len = min(prompt_len, 512)
     ids = proc.input_ids
     prompt_len = prompt_proc.input_ids.shape[1]
+    if prompt_len > 512:
+        prompt_len = 512
 
     outputs = model(**proc)
     logits = outputs.logits if hasattr(outputs, "logits") else outputs[0]
@@ -170,15 +177,6 @@ def main():
         model.gradient_checkpointing_enable()
         print("  gradient checkpointing enabled")
 
-    # Load a separate CPU model for log_prob computation. The GPU model is
-    # accelerate-dispatched across 2 GPUs; model.to("cpu") breaks that.
-    # A CPU model uses system RAM (~200GB+) instead of GPU VRAM (14GB).
-    cpu_brain, _ = build_brain("hf", args.model or "Qwen/Qwen3-4B-Instruct-2507",
-                               local_files_only=_lfo, no_device_map=True)
-    cpu_model = cpu_brain.model
-    cpu_model.eval()
-    cpu_model.load_state_dict(model.state_dict(), strict=False)
-    print("  CPU model loaded for log_prob computation")
 
 
     # Freeze base model
@@ -311,15 +309,11 @@ def main():
             if abs(adv) < 1e-6:
                 continue
             optimizer.zero_grad()
-            # Sync weights to CPU model (grafts may have updated)
-            cpu_model.load_state_dict(model.state_dict(), strict=False)
-            log_prob = get_log_prob(cpu_model, tok, prompt, responses[g], "cpu")
+            import gc; gc.collect()
+            torch.cuda.empty_cache()
+            log_prob = get_log_prob(model, tok, prompt, responses[g], device)
             loss = -adv * log_prob
             loss.backward()
-            # Copy gradients from CPU to GPU
-            for (n1, p1), (n2, p2) in zip(model.named_parameters(), cpu_model.named_parameters()):
-                if p1.requires_grad and p2.grad is not None:
-                    p1.grad = p2.grad.to(p1.device)
             optimizer.step()
             print(f"  updated response {g+1}: adv={adv:.3f} loss={loss.item():.4f}")
 
