@@ -164,6 +164,12 @@ def main():
     tok = brain.tok
     device = brain.device
 
+    # Gradient checkpointing: trade compute for memory (recompute activations
+    # during backward instead of storing them). Needed for 4B on 16GB GPUs.
+    if hasattr(model, "gradient_checkpointing_enable"):
+        model.gradient_checkpointing_enable()
+        print("  gradient checkpointing enabled")
+
     # Freeze base model
     for p in model.parameters():
         p.requires_grad = False
