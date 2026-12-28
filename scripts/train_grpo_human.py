@@ -155,7 +155,7 @@ def main():
                 text = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
                 inputs = tok(text=text, return_tensors="pt").to(device)
                 eos_id = getattr(tok, "eos_token_id", None) or getattr(getattr(tok, "tokenizer", None), "eos_token_id", None)
-                output = model.generate(**inputs, max_new_tokens=200, do_sample=True, temperature=0.7, top_p=0.9, pad_token_id=eos_id, eos_token_id=eos_id)
+                output = model.generate(**inputs, max_new_tokens=200, do_sample=True, temperature=0.5, top_p=0.85, repetition_penalty=1.3, pad_token_id=eos_id, eos_token_id=eos_id)
                 resp = tok.decode(output[0][inputs["input_ids"].shape[-1]:], skip_special_tokens=True)
             responses.append(resp)
             print(f"\n  [{g+1}] {resp}\n")
