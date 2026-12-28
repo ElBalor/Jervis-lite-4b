@@ -83,9 +83,19 @@ def auto_score(response, prompt_row):
             overlap = len(key_words & resp_words) / len(key_words)
             score += 0.25 * min(overlap * 2, 1.0)
 
-    # 5. Coherence (0.1) â€” no gibberish
+    # 5. Coherence (0.1) — no gibberish
     if not re.search(r'[^\s]{20,}', response):
         score += 0.1
+
+    # 6. EOS quality (0.1) — ends cleanly, no loops
+    stripped = response.strip()
+    if stripped and stripped[-1] in '.!?':
+        score += 0.05
+    if re.search(r'(.){5,}', response):
+        score -= 0.1
+    words = response.split()
+    if len(words) > 20 and len(set(words)) < len(words) * 0.3:
+        score -= 0.15
 
     return max(0.0, min(1.0, score))
 
