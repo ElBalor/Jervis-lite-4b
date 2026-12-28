@@ -472,7 +472,8 @@ class HFBrain:
     name = "hf"
 
     def __init__(self, model_path=BACKBONE_ID, adapter=None, device=None,
-                 max_new_tokens=160, local_files_only=False):
+                 max_new_tokens=160, local_files_only=False,
+                 quantize_base=False):
         import torch
         self.torch = torch
         # Vision-language backbone? The VL variant ships its own processor
@@ -542,6 +543,10 @@ class HFBrain:
                         encoding="utf-8")).get("quantized")
                 except Exception:  # noqa: BLE001
                     _qb = None
+        # quantize_base: 4-bit the base model (Qwen3-VL) to save VRAM.
+        # Grafts (complex64) are loaded separately and stay full precision.
+        if quantize_base and not _qb:
+            _qb = True
         if _qb:
             from transformers import BitsAndBytesConfig
             if not torch.cuda.is_available():
@@ -933,12 +938,13 @@ def _weights_available(model_path):
 
 
 def build_brain(backend="auto", model=BACKBONE_ID, adapter=None,
-                 local_files_only=False):
+                 local_files_only=False, quantize_base=False):
     """Return (brain, description). Never silently pretends to be the 4B."""
     if backend == "retrieval":
         return RetrievalBrain(), "retrieval (no weights, persona-grounded)"
     if backend == "hf":
-        return HFBrain(model, adapter, local_files_only=local_files_only), f"hf ({model})"
+        return HFBrain(model, adapter, local_files_only=local_files_only,
+                       quantize_base=quantize_base), f"hf ({model})"
     if _weights_available(model) or adapter:
         try:
             return HFBrain(model, adapter, local_files_only=local_files_only), f"hf ({model})"
