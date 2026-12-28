@@ -51,13 +51,13 @@ def auto_score(response, prompt_row):
     min_s = checks.get("min_sentences", 1)
     max_s = checks.get("max_sentences", 6)
 
-    # 1. Identity (0.3) â€” Jervis not Qwen
+    # 1. Identity (0.3) --- Jervis not Qwen
     if "jervis" in text or "heylel" in text or "s.t.a.r.l.a.b" in text or "starlab" in text:
         score += 0.3
     if "qwen" in text or "alibaba" in text or "tongyi" in text:
         score -= 0.4
 
-    # 2. No repetition (0.2) — n-gram repetition detection
+    # 2. No repetition (0.2) - n-gram repetition detection
     words = text.split()
     has_repeat = any(words[i] == words[i+1] == words[i+2] for i in range(len(words)-2))
     # Also detect repeated 3-grams
@@ -99,11 +99,11 @@ def auto_score(response, prompt_row):
             overlap = len(key_words & resp_words) / len(key_words)
             score += 0.25 * min(overlap * 2, 1.0)
 
-    # 5. Coherence (0.1) — no gibberish
+    # 5. Coherence (0.1) - no gibberish
     if not re.search(r'[^\s]{20,}', response):
         score += 0.1
 
-    # 6. EOS quality (0.1) — ends cleanly, no loops
+    # 6. EOS quality (0.1) - ends cleanly, no loops
     stripped = response.strip()
     if stripped and stripped[-1] in '.!?':
         score += 0.05
