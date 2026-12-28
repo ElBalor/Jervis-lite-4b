@@ -472,8 +472,7 @@ class HFBrain:
     name = "hf"
 
     def __init__(self, model_path=BACKBONE_ID, adapter=None, device=None,
-                 max_new_tokens=160, local_files_only=False,
-                 no_device_map=False):
+                 max_new_tokens=160, local_files_only=False):
         import torch
         self.torch = torch
         # Vision-language backbone? The VL variant ships its own processor
@@ -520,8 +519,10 @@ class HFBrain:
         # Detect quantization from the folder's own config/identity and load
         # with transformers' quantization support instead. Full-precision
         # folders have no quantization_config and keep the original path.
-        _default_device_map = None if no_device_map else (
-            "auto" if torch.cuda.is_available() else None)
+        if torch.cuda.is_available():
+            _default_device_map = "auto"
+        else:
+            _default_device_map = None
         _load_kwargs = {"torch_dtype": "auto", "local_files_only": _lfo}
         if _default_device_map is not None:
             _load_kwargs["device_map"] = _default_device_map
@@ -932,13 +933,12 @@ def _weights_available(model_path):
 
 
 def build_brain(backend="auto", model=BACKBONE_ID, adapter=None,
-                 local_files_only=False, no_device_map=False):
+                 local_files_only=False):
     """Return (brain, description). Never silently pretends to be the 4B."""
     if backend == "retrieval":
         return RetrievalBrain(), "retrieval (no weights, persona-grounded)"
     if backend == "hf":
-        return HFBrain(model, adapter, local_files_only=local_files_only,
-                       no_device_map=no_device_map, device="cpu"), f"hf ({model})"
+        return HFBrain(model, adapter, local_files_only=local_files_only), f"hf ({model})"
     if _weights_available(model) or adapter:
         try:
             return HFBrain(model, adapter, local_files_only=local_files_only), f"hf ({model})"
