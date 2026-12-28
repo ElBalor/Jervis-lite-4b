@@ -170,17 +170,6 @@ def main():
         model.gradient_checkpointing_enable()
         print("  gradient checkpointing enabled")
 
-    # Load a separate CPU model for log_prob computation. The GPU model is
-    # accelerate-dispatched; model.to("cpu") breaks device mapping.
-    # CPU model uses system RAM (~200GB+) instead of GPU VRAM (14GB).
-    from jervis.brain import build_brain as _bb
-    cpu_brain, _ = _bb("hf", args.model or "Qwen/Qwen3-4B-Instruct-2507",
-                       local_files_only=_lfo, no_device_map=True)
-    cpu_model = cpu_brain.model
-    cpu_model.eval()
-    cpu_model.load_state_dict(model.state_dict(), strict=False)
-    print("  CPU model loaded for log_prob computation")
-
 
 
     # Freeze base model
@@ -313,15 +302,11 @@ def main():
             if abs(adv) < 1e-6:
                 continue
             optimizer.zero_grad()
-            # Sync weights to CPU model
-            cpu_model.load_state_dict(model.state_dict(), strict=False)
-            log_prob = get_log_prob(cpu_model, tok, prompt, responses[g], "cpu")
+            import gc; gc.collect()
+            torch.cuda.empty_cache()
+            log_prob = get_log_prob(model, tok, prompt, responses[g], device)
             loss = -adv * log_prob
             loss.backward()
-            # Copy gradients from CPU to GPU params
-            for (n1, p1), (n2, p2) in zip(model.named_parameters(), cpu_model.named_parameters()):
-                if p1.requires_grad and p2.grad is not None:
-                    p1.grad = p2.grad.to(p1.device)
             optimizer.step()
             print(f"  updated response {g+1}: adv={adv:.3f} loss={loss.item():.4f}")
 
