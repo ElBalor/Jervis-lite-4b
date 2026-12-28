@@ -41,9 +41,11 @@ def group_advantages(rewards):
 
 def get_log_prob(model, tok, prompt_text, response_text, device):
     """Compute log probability of response given prompt."""
-    full = prompt_text + response_text
+    messages = [{"role": "user", "content": prompt_text}]
+    prompt_text_fmt = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+    full = prompt_text_fmt + response_text
     proc = tok(text=full, return_tensors="pt").to(device)
-    prompt_proc = tok(text=prompt_text, return_tensors="pt").to(device)
+    prompt_proc = tok(text=prompt_text_fmt, return_tensors="pt").to(device)
     ids = proc.input_ids
     prompt_len = prompt_proc.input_ids.shape[1]
 
@@ -149,9 +151,12 @@ def main():
         responses = []
         for g in range(args.group):
             with torch.no_grad():
-                inputs = tok(text=prompt, return_tensors="pt").to(device)
-                output = model.generate(**inputs, max_new_tokens=200, do_sample=True, temperature=0.7, top_p=0.9)
-                resp = tok.decode(output[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True)
+                messages = [{"role": "user", "content": prompt}]
+                text = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+                inputs = tok(text=text, return_tensors="pt").to(device)
+                eos_id = getattr(tok, "eos_token_id", None) or getattr(getattr(tok, "tokenizer", None), "eos_token_id", None)
+                output = model.generate(**inputs, max_new_tokens=200, do_sample=True, temperature=0.7, top_p=0.9, pad_token_id=eos_id, eos_token_id=eos_id)
+                resp = tok.decode(output[0][inputs["input_ids"].shape[-1]:], skip_special_tokens=True)
             responses.append(resp)
             print(f"\n  [{g+1}] {resp}\n")
 
