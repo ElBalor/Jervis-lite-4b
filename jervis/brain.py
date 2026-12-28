@@ -560,7 +560,9 @@ class HFBrain:
                 load_in_4bit=True,
                 bnb_4bit_quant_type="nf4",
                 bnb_4bit_compute_dtype=torch.bfloat16)
-            _load_kwargs["device_map"] = {"": 0}
+            _load_kwargs["device_map"] = "auto"
+            # Remove torch_dtype — it overrides quantization_config
+            _load_kwargs.pop("torch_dtype", None)
             print(f"[quantize] 4-bit base loading enabled (quantize_base={quantize_base})", flush=True)
         else:
             print(f"[quantize] full precision (quantize_base={quantize_base}, _qb={_qb})", flush=True)
