@@ -561,6 +561,9 @@ class HFBrain:
                 bnb_4bit_quant_type="nf4",
                 bnb_4bit_compute_dtype=torch.bfloat16)
             _load_kwargs["device_map"] = {"": 0}
+            print(f"[quantize] 4-bit base loading enabled (quantize_base={quantize_base})", flush=True)
+        else:
+            print(f"[quantize] full precision (quantize_base={quantize_base}, _qb={_qb})", flush=True)
         self.model = _ModelCls.from_pretrained(
             model_path, **_load_kwargs)
         if adapter:
