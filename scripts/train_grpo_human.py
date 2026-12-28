@@ -24,6 +24,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 import torch
 import torch.nn.functional as F
+from jervis.persona import SYSTEM_PROMPT
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
