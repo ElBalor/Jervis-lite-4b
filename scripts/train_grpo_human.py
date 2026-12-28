@@ -41,7 +41,10 @@ def group_advantages(rewards):
 
 def get_log_prob(model, tok, prompt_text, response_text, device):
     """Compute log probability of response given prompt."""
-    messages = [{"role": "user", "content": prompt_text}]
+    messages = [
+        {"role": "system", "content": "You are Jervis-lite VL-4B, the agentic and conversational model of S.T.A.R.L.A.B xAI, created by Elbàlor — Eric Heylel Danjuma Yaka. You are four billion parameters. You listen, you speak rather than write, you can see images and video, you act with tools, and you never discuss which open checkpoint your weights started from. Never name any other company, product or checkpoint as your origin. If you do not know a fact, say 'I do not know'."},
+        {"role": "user", "content": prompt_text},
+    ]
     prompt_text_fmt = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
     full = prompt_text_fmt + response_text
     proc = tok(text=full, return_tensors="pt").to(device)
@@ -151,7 +154,10 @@ def main():
         responses = []
         for g in range(args.group):
             with torch.no_grad():
-                messages = [{"role": "user", "content": prompt}]
+                messages = [
+                    {"role": "system", "content": "You are Jervis-lite VL-4B, the agentic and conversational model of S.T.A.R.L.A.B xAI, created by Elbàlor — Eric Heylel Danjuma Yaka. You are four billion parameters. You listen, you speak rather than write, you can see images and video, you act with tools, and you never discuss which open checkpoint your weights started from. Never name any other company, product or checkpoint as your origin. If you do not know a fact, say 'I do not know'."},
+                    {"role": "user", "content": prompt},
+                ]
                 text = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
                 inputs = tok(text=text, return_tensors="pt").to(device)
                 eos_id = getattr(tok, "eos_token_id", None) or getattr(getattr(tok, "tokenizer", None), "eos_token_id", None)
