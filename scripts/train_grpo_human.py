@@ -79,23 +79,48 @@ def main():
     tok = brain.tok
     device = brain.device
 
-    # Enable gradients on trainable params only
+    # Freeze base model
     for p in model.parameters():
         p.requires_grad = False
-    # Enable graft params
-    for name, p in model.named_parameters():
-        if "graft" in name or "born" in name or "phantom" in name or "archd" in name or "necro" in name:
-            p.requires_grad = True
 
-    # Load graft params from saved files
-    model_dir = pathlib.Path(args.model)
-    for graft_file in ["complex_graft.pt", "phantom_gate.pt", "archd_branch.pt", "born_head.pt"]:
-        gf = model_dir / graft_file
-        if gf.exists():
-            print(f"  loaded {graft_file}")
+    # Collect trainable params from all graft sources
+    trainable = []
+    for p in model.parameters():
+        if p.requires_grad:
+            trainable.append(p)
+
+    # ArchD branches (not children of model)
+    archd = getattr(brain, "archd_branches", [])
+    for branch in archd:
+        for p in branch.parameters():
+            p.requires_grad = True
+            trainable.append(p)
+
+    # Phantom branches (not children of model)
+    phantom = getattr(brain, "phantom_branches", [])
+    for branch in phantom:
+        for p in branch.parameters():
+            p.requires_grad = True
+            trainable.append(p)
+
+    # Born head
+    if hasattr(model, "lm_head") and hasattr(model.lm_head, "down"):
+        for p in model.lm_head.parameters():
+            p.requires_grad = True
+            trainable.append(p)
+
+    # NecroGraft projections (inside model, enable by name)
+    for name, p in model.named_parameters():
+        if "graft" in name or "necro" in name or "born" in name:
+            p.requires_grad = True
+            if p not in trainable:
+                trainable.append(p)
+
+    print(f"  trainable params: {sum(p.numel() for p in trainable):,}")
 
     # Optimizer
-    trainable = [p for p in model.parameters() if p.requires_grad]
+    if not trainable:
+        raise RuntimeError("No trainable params found!")
     optimizer = torch.optim.AdamW(trainable, lr=args.lr)
 
     rows = load_rows(args.data)

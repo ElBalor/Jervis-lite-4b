@@ -638,8 +638,11 @@ class HFBrain:
         if phantom_file.exists():
             from .phantom_graft import load_phantom_gate
             branches = load_phantom_gate(self.model, model_path)
+            self.phantom_branches = branches
             print(f"[phantom-gate] {len(branches)} memory branches "
                   f"re-attached", flush=True)
+        else:
+            self.phantom_branches = []
 
         # ArchD (Pearl Rungs 1-3) residual branch, from elbalor-neuron (pip).
         archd_file = pathlib.Path(model_path) / "archd_branch.pt"
