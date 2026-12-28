@@ -151,22 +151,41 @@ def main():
         print(f"PROMPT {idx+1}/{len(rows)}: {prompt}")
         print(f"{'='*60}")
 
-        # Generate N responses
-        responses = []
-        for g in range(args.group):
-            with torch.no_grad():
-                messages = [
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": prompt},
-                ]
-                text = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-                inputs = tok(text=text, return_tensors="pt").to(device)
-                eos_id = getattr(tok, "eos_token_id", None) or getattr(getattr(tok, "tokenizer", None), "eos_token_id", None)
-                output = model.generate(**inputs, max_new_tokens=200, do_sample=True, temperature=0.7, top_p=0.9, pad_token_id=eos_id, eos_token_id=eos_id)
-                resp = tok.decode(output[0][inputs["input_ids"].shape[-1]:], skip_special_tokens=True)
-            responses.append(resp)
-            print(f"\n  [{g+1}] {resp}\n")
-
+        # Load cached responses or generate new ones
+        resp_file = pathlib.Path(args.out) / "responses.json"
+        responses = None
+        if resp_file.exists():
+            try:
+                cached = json.loads(resp_file.read_text())
+                if str(idx) in cached:
+                    responses = cached[str(idx)]["responses"]
+                    print("  Using cached responses")
+            except Exception:
+                pass
+        if responses is None:
+            responses = []
+            for g in range(args.group):
+                with torch.no_grad():
+                    messages = [
+                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {"role": "user", "content": prompt},
+                    ]
+                    text = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+                    inputs = tok(text=text, return_tensors="pt").to(device)
+                    eos_id = getattr(tok, "eos_token_id", None) or getattr(getattr(tok, "tokenizer", None), "eos_token_id", None)
+                    output = model.generate(**inputs, max_new_tokens=200, do_sample=True, temperature=0.7, top_p=0.9, pad_token_id=eos_id, eos_token_id=eos_id)
+                    resp = tok.decode(output[0][inputs["input_ids"].shape[-1]:], skip_special_tokens=True)
+                responses.append(resp)
+                print(f"\n  [{g+1}] {resp}\n")
+            resp_file.parent.mkdir(parents=True, exist_ok=True)
+            cached = {}
+            if resp_file.exists():
+                try:
+                    cached = json.loads(resp_file.read_text())
+                except Exception:
+                    cached = {}
+            cached[str(idx)] = {"prompt": prompt, "responses": responses}
+            resp_file.write_text(json.dumps(cached, indent=2, ensure_ascii=False))
         # File-based scoring: read from scores file if exists
         scores_file = pathlib.Path(args.out) / "scores.json"
         scores = None
@@ -180,16 +199,6 @@ def main():
                 pass
         if scores is None:
             # Generate responses file and exit for offline scoring
-            resp_file = pathlib.Path(args.out) / "responses.json"
-            resp_file.parent.mkdir(parents=True, exist_ok=True)
-            existing = {}
-            if resp_file.exists():
-                try:
-                    existing = json.loads(resp_file.read_text())
-                except Exception:
-                    existing = {}
-            existing[str(idx)] = {"prompt": prompt, "responses": responses}
-            resp_file.write_text(json.dumps(existing, indent=2, ensure_ascii=False))
             print(f"  Responses saved to {resp_file}")
             print(f"  Create {scores_file} with: {{{chr(34)}{idx}{chr(34)}: [0.0, 0.0, 0.0, 0.0]}}")
             print("  Then re-run this script.")
