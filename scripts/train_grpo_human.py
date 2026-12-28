@@ -1,15 +1,16 @@
 """Human-scored GRPO with true policy gradients.
 
 For each prompt:
-  1. Generate N responses from the model
-  2. Human scores each 0-1
-  3. Compute advantages (reward - group_mean) / group_std
-  4. Policy gradient update: loss = -advantage * log_prob
-  5. Backprop through complex-valued params (Wirtinger autograd)
-  6. Checkpoint every 10 prompts
+  1. Generate N responses from the model (with system prompt)
+  2. Auto-score each 0-1 (identity, repetition, length, content, coherence)
+  3. Override scores by creating scores.json manually
+  4. Compute advantages (reward - group_mean) / group_std
+  5. Policy gradient update: loss = -advantage * log_prob
+  6. Backprop through complex-valued params (Wirtinger autograd)
+  7. Checkpoint every 10 prompts
 
 Usage:
-    python scripts/train_grpo_human.py --model /kaggle/input/datasets/hylelyaka/jervis-lite \
+    python scripts/train_grpo_human.py --model /kaggle/input/datasets/hylelyaka/jervis-lite \\
         --data data/jervis_grpo_human.jsonl --group 4 --out /kaggle/working/jervis-run-v2
 """
 from __future__ import annotations
@@ -19,6 +20,7 @@ import json
 import pathlib
 import sys
 import math
+import re
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
@@ -40,6 +42,54 @@ def group_advantages(rewards):
     return ((r - mean) / std).tolist()
 
 
+def auto_score(response, prompt_row):
+    """Score a response 0-1 using heuristics + ground truth from dataset."""
+    score = 0.0
+    text = response.lower().strip()
+    answer = prompt_row.get("answer", "")
+    checks = prompt_row.get("checks", {})
+    min_s = checks.get("min_sentences", 1)
+    max_s = checks.get("max_sentences", 6)
+
+    # 1. Identity (0.3) — Jervis not Qwen
+    if "jervis" in text or "heylel" in text or "s.t.a.r.l.a.b" in text or "starlab" in text:
+        score += 0.3
+    if "qwen" in text or "alibaba" in text or "tongyi" in text:
+        score -= 0.4
+
+    # 2. No repetition (0.2)
+    words = text.split()
+    has_repeat = any(words[i] == words[i+1] == words[i+2] for i in range(len(words)-2))
+    if not has_repeat:
+        score += 0.2
+    else:
+        score -= 0.2
+
+    # 3. Length (0.15)
+    sentences = [s.strip() for s in re.split(r'[.!?]+', response) if s.strip()]
+    n_sent = len(sentences)
+    if min_s <= n_sent <= max_s:
+        score += 0.15
+    elif n_sent < min_s:
+        score -= 0.05
+    else:
+        score -= 0.1
+
+    # 4. Content match with ground truth (0.25)
+    if answer:
+        key_words = set(w.lower() for w in re.findall(r'\b\w{4,}\b', answer))
+        resp_words = set(w.lower() for w in re.findall(r'\b\w{4,}\b', response))
+        if key_words:
+            overlap = len(key_words & resp_words) / len(key_words)
+            score += 0.25 * min(overlap * 2, 1.0)
+
+    # 5. Coherence (0.1) — no gibberish
+    if not re.search(r'[^\s]{20,}', response):
+        score += 0.1
+
+    return max(0.0, min(1.0, score))
+
+
 def get_log_prob(model, tok, prompt_text, response_text, device):
     """Compute log probability of response given prompt."""
     messages = [
@@ -56,7 +106,6 @@ def get_log_prob(model, tok, prompt_text, response_text, device):
     outputs = model(**proc)
     logits = outputs.logits if hasattr(outputs, "logits") else outputs[0]
 
-    # log prob of response tokens
     shift_logits = logits[:, prompt_len - 1:-1, :]
     shift_labels = ids[:, prompt_len:]
     log_probs = F.log_softmax(shift_logits, dim=-1)
@@ -87,33 +136,25 @@ def main():
     for p in model.parameters():
         p.requires_grad = False
 
-    # Collect trainable params from all graft sources
+    # Collect trainable params
     trainable = []
     for p in model.parameters():
         if p.requires_grad:
             trainable.append(p)
-
-    # ArchD branches (not children of model)
     archd = getattr(brain, "archd_branches", [])
     for branch in archd:
         for p in branch.parameters():
             p.requires_grad = True
             trainable.append(p)
-
-    # Phantom branches (not children of model)
     phantom = getattr(brain, "phantom_branches", [])
     for branch in phantom:
         for p in branch.parameters():
             p.requires_grad = True
             trainable.append(p)
-
-    # Born head
     if hasattr(model, "lm_head") and hasattr(model.lm_head, "down"):
         for p in model.lm_head.parameters():
             p.requires_grad = True
             trainable.append(p)
-
-    # NecroGraft projections (inside model, enable by name)
     for name, p in model.named_parameters():
         if "graft" in name or "necro" in name or "born" in name:
             p.requires_grad = True
@@ -122,7 +163,6 @@ def main():
 
     print(f"  trainable params: {sum(p.numel() for p in trainable):,}")
 
-    # Optimizer
     if not trainable:
         raise RuntimeError("No trainable params found!")
     optimizer = torch.optim.AdamW(trainable, lr=args.lr)
@@ -134,6 +174,8 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
 
     checkpoint_path = out_dir / "grpo_human_checkpoint.pt"
+    scores_file = out_dir / "scores.json"
+    resp_file = out_dir / "responses.json"
 
     # Resume from checkpoint
     start_idx = 0
@@ -152,7 +194,6 @@ def main():
         print(f"{'='*60}")
 
         # Load cached responses or generate new ones
-        resp_file = pathlib.Path(args.out) / "responses.json"
         responses = None
         if resp_file.exists():
             try:
@@ -186,23 +227,29 @@ def main():
                     cached = {}
             cached[str(idx)] = {"prompt": prompt, "responses": responses}
             resp_file.write_text(json.dumps(cached, indent=2, ensure_ascii=False))
-        # File-based scoring: read from scores file if exists
-        scores_file = pathlib.Path(args.out) / "scores.json"
+
+        # Auto-score (override by creating scores.json manually)
         scores = None
         if scores_file.exists():
             try:
                 data = json.loads(scores_file.read_text())
                 if str(idx) in data:
                     scores = data[str(idx)]
-                    print(f"  Using scores from file: {scores}")
+                    print(f"  Using manual scores from file: {scores}")
             except Exception:
                 pass
         if scores is None:
-            # Generate responses file and exit for offline scoring
-            print(f"  Responses saved to {resp_file}")
-            print(f"  Create {scores_file} with: {{{chr(34)}{idx}{chr(34)}: [0.0, 0.0, 0.0, 0.0]}}")
-            print("  Then re-run this script.")
-            return
+            scores = [auto_score(r, row) for r in responses]
+            print(f"  Auto-scores: {[round(s,2) for s in scores]}")
+            # Save auto-scores for review
+            existing_scores = {}
+            if scores_file.exists():
+                try:
+                    existing_scores = json.loads(scores_file.read_text())
+                except Exception:
+                    existing_scores = {}
+            existing_scores[str(idx)] = scores
+            scores_file.write_text(json.dumps(existing_scores, indent=2))
 
         # Compute advantages
         advs = group_advantages(scores)
@@ -243,3 +290,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+PYEOF
