@@ -150,7 +150,7 @@ def main():
     ap.add_argument("--model", default="")
     ap.add_argument("--data", default=str(ROOT / "data" / "jervis_grpo_human.jsonl"))
     ap.add_argument("--out", default="/kaggle/working/jervis-run-v2")
-    ap.add_argument("--group", type=int, default=4)
+    ap.add_argument("--group", type=int, default=3)
     ap.add_argument("--lr", type=float, default=1e-5)
     ap.add_argument("--checkpoint-every", type=int, default=10)
     args = ap.parse_args()
