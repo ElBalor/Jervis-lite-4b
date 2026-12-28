@@ -1468,6 +1468,26 @@ def _main_inner():
               f"val {val if val is not None else float('nan'):.4f}  "
               f"{time.time()-t0:.0f}s")
 
+        # Per-epoch generation sample
+        try:
+            model.eval()
+            _t = getattr(tok, "tokenizer", tok)
+            _eos = getattr(tok, "eos_token_id", None) or getattr(_t, "eos_token_id", None)
+            _ids = _t.apply_chat_template(
+                [{"role": "user", "content": "Who are you?"}],
+                tokenize=True, add_generation_prompt=True, return_tensors="pt")
+            if hasattr(_ids, "input_ids"):
+                _ids = _ids.input_ids
+            _ids = _ids.to(next(model.parameters()).device)
+            with torch.no_grad():
+                _gen = model.generate(_ids, max_new_tokens=64, do_sample=False,
+                                     pad_token_id=_eos, eos_token_id=_eos)
+            _sample = _t.decode(_gen[0][_ids.shape[-1]:], skip_special_tokens=True)
+            log(f"  [epoch {epoch+1} sample] Who are you? -> {_sample.strip()[:120]}")
+            model.train()
+        except Exception as _exc:
+            log(f"  [epoch {epoch+1} sample] generation failed: {_exc}")
+
         # Keep only the epoch that actually generalises. Saved beside the run
         # so a caller can copy one file (plus its adapters) to durable storage.
         if val is not None and (best_val is None or val < best_val):
