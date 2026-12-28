@@ -170,6 +170,7 @@ def main():
         model.gradient_checkpointing_enable()
         print("  gradient checkpointing enabled")
 
+
     # Freeze base model
     for p in model.parameters():
         p.requires_grad = False
@@ -300,10 +301,8 @@ def main():
             if abs(adv) < 1e-6:
                 continue
             optimizer.zero_grad()
-            # Compute log prob on CPU to avoid OOM (activations stored in RAM instead of VRAM)
-            model.to("cpu")
-            log_prob = get_log_prob(model, tok, prompt, responses[g], "cpu")
-            model.to("cuda")
+            torch.cuda.empty_cache()
+            log_prob = get_log_prob(model, tok, prompt, responses[g], device)
             loss = -adv * log_prob
             loss.backward()
             optimizer.step()
