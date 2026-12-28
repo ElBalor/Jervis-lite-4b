@@ -57,10 +57,26 @@ def auto_score(response, prompt_row):
     if "qwen" in text or "alibaba" in text or "tongyi" in text:
         score -= 0.4
 
-    # 2. No repetition (0.2)
+    # 2. No repetition (0.2) — n-gram repetition detection
     words = text.split()
     has_repeat = any(words[i] == words[i+1] == words[i+2] for i in range(len(words)-2))
-    if not has_repeat:
+    # Also detect repeated 3-grams
+    trigrams = [tuple(words[i:i+3]) for i in range(len(words)-2)]
+    trigram_counts = {}
+    for tg in trigrams:
+        trigram_counts[tg] = trigram_counts.get(tg, 0) + 1
+    has_trigram_repeat = any(c >= 3 for c in trigram_counts.values())
+    # Also detect repeated 4+ word phrases
+    has_phrase_repeat = False
+    for n in range(4, min(8, len(words)//2)):
+        phrases = [tuple(words[i:i+n]) for i in range(len(words)-n)]
+        seen = set()
+        for ph in phrases:
+            if ph in seen:
+                has_phrase_repeat = True
+                break
+            seen.add(ph)
+    if not (has_repeat or has_trigram_repeat or has_phrase_repeat):
         score += 0.2
     else:
         score -= 0.2
@@ -96,6 +112,12 @@ def auto_score(response, prompt_row):
     words = response.split()
     if len(words) > 20 and len(set(words)) < len(words) * 0.3:
         score -= 0.15
+    # Detect repeated sentence patterns
+    sents = [s.strip() for s in re.split(r'[.!?]+', response) if s.strip()]
+    if len(sents) > 3:
+        sent_set = set(sents)
+        if len(sent_set) < len(sents) * 0.5:
+            score -= 0.15
 
     return max(0.0, min(1.0, score))
 
