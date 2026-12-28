@@ -132,15 +132,8 @@ def get_log_prob(model, tok, prompt_text, response_text, device):
     full = prompt_text_fmt + response_text
     proc = tok(text=full, return_tensors="pt").to(device)
     prompt_proc = tok(text=prompt_text_fmt, return_tensors="pt").to(device)
-    # Truncate to 512 tokens to reduce activation memory
-    if proc.input_ids.shape[1] > 512:
-        proc.input_ids = proc.input_ids[:, -512:]
-        proc.attention_mask = proc.attention_mask[:, -512:]
-        prompt_len = min(prompt_len, 512)
     ids = proc.input_ids
     prompt_len = prompt_proc.input_ids.shape[1]
-    if prompt_len > 512:
-        prompt_len = 512
 
     outputs = model(**proc)
     logits = outputs.logits if hasattr(outputs, "logits") else outputs[0]
