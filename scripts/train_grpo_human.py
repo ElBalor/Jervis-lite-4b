@@ -42,14 +42,12 @@ def group_advantages(rewards):
 def get_log_prob(model, tok, prompt_text, response_text, device):
     """Compute log probability of response given prompt."""
     full = prompt_text + response_text
-    ids = tok(text=full, return_tensors="pt").input_ids.to(device)
-    prompt_ids = tok(text=prompt_text, return_tensors="pt").input_ids.to(device)
-    prompt_len = prompt_ids.shape[1]
+    proc = tok(text=full, return_tensors="pt").to(device)
+    prompt_proc = tok(text=prompt_text, return_tensors="pt").to(device)
+    ids = proc.input_ids
+    prompt_len = prompt_proc.input_ids.shape[1]
 
-    with torch.no_grad():
-        pass  # placeholder for gradient tracking
-
-    outputs = model(ids)
+    outputs = model(**proc)
     logits = outputs.logits if hasattr(outputs, "logits") else outputs[0]
 
     # log prob of response tokens
