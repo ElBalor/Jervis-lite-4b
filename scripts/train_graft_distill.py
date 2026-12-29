@@ -238,10 +238,35 @@ def main():
         scores = [auto_score(r, row) for r in responses]
         print(f"  scores: {[round(s,2) for s in scores]}")
 
-        # Pick best response as target
-        best_idx = max(range(len(scores)), key=lambda i: scores[i])
+        # Pick best response as target (tie-break by length + repetition)
+        def tiebreak_key(i):
+            r = responses[i]
+            words = r.split()
+            # Prefer shorter responses with fewer repeats
+            repeat_pen = len(words) - len(set(words))
+            return (scores[i], -repeat_pen, -len(words))
+        best_idx = max(range(len(scores)), key=tiebreak_key)
         target_text = responses[best_idx]
         print(f"  target: response {best_idx+1} (score={scores[best_idx]:.2f})")
+
+        # Reset causal memory between prompts (prevent cross-sample bleed)
+        for branch in archd:
+            for sub in (getattr(branch, "mlp", None),):
+                if sub is None:
+                    continue
+                for fc in (getattr(sub, "fc1", None), getattr(sub, "fc2", None)):
+                    if fc is None:
+                        continue
+                    for name in ("C_obs_real", "C_obs_imag", "C_do_real", "C_do_imag",
+                                "C_struct_real", "C_struct_imag", "C_domain_mean_real",
+                                "C_domain_mean_imag", "C_domain_M2_real",
+                                "C_domain_M2_imag", "C_domain_count"):
+                        buf = getattr(fc, name, None)
+                        if buf is not None and hasattr(buf, "zero_"):
+                            buf.zero_()
+        for branch in phantom:
+            if hasattr(branch, "reset"):
+                branch.reset()
 
         messages = [
             {"role": "system", "content": SYSTEM_PROMPT},
