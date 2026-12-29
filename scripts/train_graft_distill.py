@@ -1,0 +1,334 @@
+"""Graft-only backprop with causal memory as free side-effect state.
+
+Instead of computing log_prob through the full 4B model (which OOMs on 16GB
+T4s), we:
+
+  1. Run the frozen 4B base (no_grad, grafts DISABLED) -> cache hidden states
+     at the graft layers.  Zero base activation graph stored.
+  2. Run each graft branch standalone (with_grad) on the cached hidden states.
+     The Elbalor neuron's forward produces a differentiable output AND writes
+     C_obs / C_do / C_struct as free side effects (under no_grad internally).
+  3. Loss = MSE(student_neuron_output, target_neuron_output.detach()).
+  4. Backward through grafts only.  Base model never sees gradients.
+
+Usage:
+    python scripts/train_graft_distill.py --model /kaggle/input/datasets/hylelyaka/jervis-lite \\
+        --data data/jervis_grpo_human.jsonl --out /kaggle/working/jervis-distill
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import sys
+import math
+import re
+import gc
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+
+import torch
+import torch.nn.functional as F
+from jervis.persona import SYSTEM_PROMPT
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+def load_rows(path):
+    return [json.loads(ln) for ln in pathlib.Path(path).read_text(encoding="utf-8").splitlines() if ln.strip()]
+
+
+def auto_score(response, prompt_row):
+    score = 0.0
+    text = response.lower().strip()
+    answer = prompt_row.get("answer", "")
+    checks = prompt_row.get("checks", {})
+    min_s = checks.get("min_sentences", 1)
+    max_s = checks.get("max_sentences", 6)
+
+    if "jervis" in text or "heylel" in text or "s.t.a.r.l.a.b" in text or "starlab" in text:
+        score += 0.3
+    if "qwen" in text or "alibaba" in text or "tongyi" in text:
+        score -= 0.4
+
+    words = text.split()
+    has_repeat = any(words[i] == words[i+1] == words[i+2] for i in range(len(words)-2))
+    trigrams = [tuple(words[i:i+3]) for i in range(len(words)-2)]
+    trigram_counts = {}
+    for tg in trigrams:
+        trigram_counts[tg] = trigram_counts.get(tg, 0) + 1
+    has_trigram_repeat = any(c >= 3 for c in trigram_counts.values())
+    has_phrase_repeat = False
+    for n in range(4, min(8, len(words)//2)):
+        phrases = [tuple(words[i:i+n]) for i in range(len(words)-n)]
+        seen = set()
+        for ph in phrases:
+            if ph in seen:
+                has_phrase_repeat = True
+                break
+            seen.add(ph)
+    if not (has_repeat or has_trigram_repeat or has_phrase_repeat):
+        score += 0.2
+    else:
+        score -= 0.2
+
+    sentences = [s.strip() for s in re.split(r'[.!?]+', response) if s.strip()]
+    n_sent = len(sentences)
+    if min_s <= n_sent <= max_s:
+        score += 0.15
+    elif n_sent < min_s:
+        score -= 0.05
+    else:
+        score -= 0.1
+
+    if answer:
+        key_words = set(w.lower() for w in re.findall(r'\b\w{4,}\b', answer))
+        resp_words = set(w.lower() for w in re.findall(r'\b\w{4,}\b', response))
+        if key_words:
+            overlap = len(key_words & resp_words) / len(key_words)
+            score += 0.25 * min(overlap * 2, 1.0)
+
+    if not re.search(r'[^\s]{20,}', response):
+        score += 0.1
+
+    stripped = response.strip()
+    if stripped and stripped[-1] in '.!?':
+        score += 0.05
+    if re.search(r'(.)\1{5,}', response):
+        score -= 0.1
+    words = response.split()
+    if len(words) > 20 and len(set(words)) < len(words) * 0.3:
+        score -= 0.15
+    sents = [s.strip() for s in re.split(r'[.!?]+', response) if s.strip()]
+    if len(sents) > 3:
+        sent_set = set(sents)
+        if len(sent_set) < len(sents) * 0.5:
+            score -= 0.15
+
+    return max(0.0, min(1.0, score))
+
+
+def disable_graft_hooks(model):
+    saved = []
+    for m in model.modules():
+        if hasattr(m, "_forward_hooks") and m._forward_hooks:
+            for key in list(m._forward_hooks.keys()):
+                hook_fn = m._forward_hooks.pop(key)
+                saved.append((m, hook_fn))
+    return saved
+
+
+def reenable_graft_hooks(saved):
+    for m, hook_fn in saved:
+        m.register_forward_hook(hook_fn)
+
+
+def cache_hidden_states(model, tok, text, device):
+    inputs = tok(text=text, return_tensors="pt").to(device)
+    with torch.no_grad():
+        outputs = model(**inputs, output_hidden_states=True)
+    hidden_states = outputs.hidden_states
+    return hidden_states, inputs
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--model", default="")
+    ap.add_argument("--data", default=str(ROOT / "data" / "jervis_grpo_human.jsonl"))
+    ap.add_argument("--out", default="/kaggle/working/jervis-distill")
+    ap.add_argument("--group", type=int, default=3)
+    ap.add_argument("--lr", type=float, default=1e-5)
+    ap.add_argument("--checkpoint-every", type=int, default=10)
+    args = ap.parse_args()
+
+    from jervis.brain import build_brain
+    _lfo = True if args.model and pathlib.Path(args.model).is_dir() and (pathlib.Path(args.model) / "config.json").exists() else False
+    brain, desc = build_brain("hf" if args.model else "auto", args.model or "Qwen/Qwen3-4B-Instruct-2507", local_files_only=_lfo, quantize_base=True, offload_grafts=False)
+    print("brain:", desc)
+
+    model = brain.model
+    tok = brain.tok
+    device = brain.device
+
+    for p in model.parameters():
+        p.requires_grad = False
+
+    trainable = []
+    archd = getattr(brain, "archd_branches", [])
+    for branch in archd:
+        for p in branch.parameters():
+            p.requires_grad = True
+            trainable.append(p)
+    phantom = getattr(brain, "phantom_branches", [])
+    for branch in phantom:
+        for p in branch.parameters():
+            p.requires_grad = True
+            trainable.append(p)
+    if hasattr(model, "lm_head") and hasattr(model.lm_head, "down"):
+        for p in model.lm_head.parameters():
+            p.requires_grad = True
+            trainable.append(p)
+    for name, p in model.named_parameters():
+        if "graft" in name or "necro" in name or "born" in name:
+            p.requires_grad = True
+            if p not in trainable:
+                trainable.append(p)
+
+    print(f"  trainable params: {sum(p.numel() for p in trainable):,}")
+
+    if not trainable:
+        raise RuntimeError("No trainable params found!")
+    optimizer = torch.optim.AdamW(trainable, lr=args.lr)
+
+    rows = load_rows(args.data)
+    print(f"prompts: {len(rows)}  group: {args.group}")
+
+    out_dir = pathlib.Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    checkpoint_path = out_dir / "distill_checkpoint.pt"
+    resp_file = out_dir / "responses.json"
+
+    # Determine layer counts
+    num_layers = 0
+    try:
+        num_layers = len(model.model.layers)
+    except Exception:
+        try:
+            num_layers = len(model.model.language_model.model.layers)
+        except Exception:
+            num_layers = 0
+    archd_start = max(0, num_layers - len(archd))
+    phantom_start = max(0, num_layers - len(phantom))
+    graft_layer_set = set(range(archd_start, num_layers)) | set(range(phantom_start, num_layers))
+    print(f"  num_layers={num_layers}  archd_start={archd_start}  phantom_start={phantom_start}")
+
+    start_idx = 0
+    if checkpoint_path.exists():
+        ckpt = torch.load(checkpoint_path, map_location="cpu")
+        start_idx = ckpt.get("prompt_idx", 0)
+        model.load_state_dict(ckpt["model_state"], strict=False)
+        optimizer.load_state_dict(ckpt["optimizer_state"])
+        print(f"  resuming from prompt {start_idx}")
+
+    for idx in range(start_idx, len(rows)):
+        row = rows[idx]
+        prompt = row["messages"][-1]["content"] if "messages" in row else row.get("prompt", "")
+        print(f"\n{'='*60}")
+        print(f"PROMPT {idx+1}/{len(rows)}: {prompt}")
+        print(f"{'='*60}")
+
+        # Generate responses
+        responses = []
+        for g in range(args.group):
+            with torch.no_grad():
+                messages = [
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": prompt},
+                ]
+                text = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+                inputs = tok(text=text, return_tensors="pt").to(device)
+                eos_id = getattr(tok, "eos_token_id", None) or getattr(getattr(tok, "tokenizer", None), "eos_token_id", None)
+                output = model.generate(**inputs, max_new_tokens=200, do_sample=True, temperature=0.7, top_p=0.9, pad_token_id=eos_id, eos_token_id=eos_id)
+                resp = tok.decode(output[0][inputs["input_ids"].shape[-1]:], skip_special_tokens=True)
+            responses.append(resp)
+            print(f"\n  [{g+1}] {resp[:80]}...\n")
+
+        # Score responses
+        scores = [auto_score(r, row) for r in responses]
+        print(f"  scores: {[round(s,2) for s in scores]}")
+
+        # Pick best response as target
+        best_idx = max(range(len(scores)), key=lambda i: scores[i])
+        target_text = responses[best_idx]
+        print(f"  target: response {best_idx+1} (score={scores[best_idx]:.2f})")
+
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": prompt},
+        ]
+        prompt_text = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+
+        # Cache hidden states (base model, no_grad, no grafts)
+        saved_hooks = disable_graft_hooks(model)
+        target_full = prompt_text + target_text
+        target_hs, _ = cache_hidden_states(model, tok, target_full, device)
+        # target_hs is tuple of (num_layers+1) tensors
+
+        for g in range(args.group):
+            if g == best_idx:
+                continue
+            adv = scores[g] - scores[best_idx]
+            if abs(adv) < 1e-6:
+                continue
+
+            student_full = prompt_text + responses[g]
+            student_hs, _ = cache_hidden_states(model, tok, student_full, device)
+
+            optimizer.zero_grad()
+            total_loss = None
+
+            for layer_idx in range(num_layers):
+                if layer_idx not in graft_layer_set:
+                    continue
+                # hidden_states[layer_idx+1] = output of layer layer_idx
+                sh = student_hs[layer_idx + 1]
+                th = target_hs[layer_idx + 1]
+
+                # ArchD
+                ai = layer_idx - archd_start
+                if 0 <= ai < len(archd):
+                    branch = archd[ai]
+                    with torch.set_grad_enabled(True):
+                        student_out = branch(sh)
+                    with torch.no_grad():
+                        target_out = branch(th).detach()
+                    loss = F.mse_loss(student_out.float(), target_out.float())
+                    if total_loss is None:
+                        total_loss = loss
+                    else:
+                        total_loss = total_loss + loss
+
+                # Phantom
+                pi = layer_idx - phantom_start
+                if 0 <= pi < len(phantom):
+                    branch = phantom[pi]
+                    with torch.set_grad_enabled(True):
+                        student_out = branch(sh)
+                    with torch.no_grad():
+                        target_out = branch(th).detach()
+                    loss = F.mse_loss(student_out.float(), target_out.float())
+                    if total_loss is None:
+                        total_loss = loss
+                    else:
+                        total_loss = total_loss + loss
+
+            if total_loss is not None and total_loss.requires_grad:
+                total_loss.backward()
+                optimizer.step()
+                print(f"  updated response {g+1}: loss={total_loss.item():.4f}")
+
+        # Re-enable graft hooks
+        reenable_graft_hooks(saved_hooks)
+
+        model.eval()
+
+        if (idx + 1) % args.checkpoint_every == 0:
+            torch.save({
+                "prompt_idx": idx + 1,
+                "model_state": model.state_dict(),
+                "optimizer_state": optimizer.state_dict(),
+            }, checkpoint_path)
+            print(f"  CHECKPOINT saved at prompt {idx+1}")
+
+    torch.save({
+        "prompt_idx": len(rows),
+        "model_state": model.state_dict(),
+        "optimizer_state": optimizer.state_dict(),
+    }, checkpoint_path)
+    print(f"\nDONE. {len(rows)} prompts processed. Checkpoint: {checkpoint_path}")
+
+
+if __name__ == "__main__":
+    main()
+PYEOF
