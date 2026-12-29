@@ -296,7 +296,6 @@ def main():
         print(f"  scores: {scores}  advs: {[round(a,3) for a in advs]}")
 
         # Policy gradient update
-        model.train()
         for g in range(args.group):
             adv = advs[g]
             if abs(adv) < 1e-6:
@@ -304,7 +303,11 @@ def main():
             optimizer.zero_grad()
             import gc; gc.collect()
             torch.cuda.empty_cache()
+            # eval mode disables dropout (no mask tensor), saving ~100-400MB.
+            # Gradients still flow; consistent with generation (also eval mode).
+            model.eval()
             log_prob = get_log_prob(model, tok, prompt, responses[g], device)
+            model.train()
             loss = -adv * log_prob
             loss.backward()
             optimizer.step()
