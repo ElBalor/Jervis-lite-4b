@@ -125,9 +125,11 @@ def reenable_graft_hooks(saved):
 
 def cache_hidden_states(model, tok, text, device):
     inputs = tok(text=text, return_tensors="pt").to(device)
+    print(f"    [dbg2] input_keys={list(inputs.keys())} input_ids_shape={inputs['input_ids'].shape}")
     with torch.no_grad():
         outputs = model(**inputs, output_hidden_states=True)
     hidden_states = outputs.hidden_states
+    print(f"    [dbg2] num_hidden_states={len(hidden_states)} output_keys={list(outputs.keys()) if hasattr(outputs, 'keys') else 'N/A'}")
     return hidden_states, inputs
 
 
