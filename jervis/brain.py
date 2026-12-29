@@ -527,6 +527,8 @@ class HFBrain:
         _load_kwargs = {"torch_dtype": "auto", "local_files_only": _lfo}
         if _default_device_map is not None:
             _load_kwargs["device_map"] = _default_device_map
+            if torch.cuda.device_count() > 1:
+                _load_kwargs["max_memory"] = {0: "7GiB", 1: "7GiB"}
         _cfg_path = pathlib.Path(str(model_path)) / "config.json"
         _qb = None
         if _cfg_path.exists():
@@ -561,6 +563,8 @@ class HFBrain:
                 bnb_4bit_quant_type="nf4",
                 bnb_4bit_compute_dtype=torch.bfloat16)
             _load_kwargs["device_map"] = "auto"
+            # Balance across both GPUs — auto puts everything on GPU 1
+            _load_kwargs["max_memory"] = {0: "7GiB", 1: "7GiB"}
             # Remove torch_dtype — it overrides quantization_config
             _load_kwargs.pop("torch_dtype", None)
             print(f"[quantize] 4-bit base loading enabled (quantize_base={quantize_base})", flush=True)
