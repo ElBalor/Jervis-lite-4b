@@ -473,7 +473,8 @@ class HFBrain:
 
     def __init__(self, model_path=BACKBONE_ID, adapter=None, device=None,
                  max_new_tokens=160, local_files_only=False,
-                 quantize_base=False):
+                 quantize_base=False, offload_grafts=False):
+        self._offload_grafts = offload_grafts
         import torch
         self.torch = torch
         # Vision-language backbone? The VL variant ships its own processor
@@ -668,6 +669,42 @@ class HFBrain:
                   f"re-attached", flush=True)
         else:
             self.archd_branches = []
+
+        # Offload grafts to CPU to save GPU VRAM. The base model stays on GPU
+        # (4-bit, fast). Grafts (complex64, 507M params) run on CPU.
+        # A wrapper moves activations GPU->CPU, runs graft, moves back.
+        if getattr(self, "_offload_grafts", False):
+            import torch.nn as nn
+
+            class _CpuGraft(nn.Module):
+                def __init__(self, graft):
+                    super().__init__()
+                    self.graft = graft.cpu()
+
+                def forward(self, *args, **kwargs):
+                    dev = args[0].device if args else kwargs.get("hidden_states", kwargs.get("x")).device
+                    cpu_args = tuple(a.to("cpu") if torch.is_tensor(a) else a for a in args)
+                    cpu_kwargs = {k: (v.to("cpu") if torch.is_tensor(v) else v) for k, v in kwargs.items()}
+                    out = self.graft(*cpu_args, **cpu_kwargs)
+                    if isinstance(out, tuple):
+                        return tuple(o.to(dev) if torch.is_tensor(o) else o for o in out)
+                    return out.to(dev) if torch.is_tensor(out) else out
+
+            # Move archd branches to CPU
+            for b in getattr(self, "archd_branches", []):
+                b.to("cpu")
+            # Move phantom branches to CPU
+            for b in getattr(self, "phantom_branches", []):
+                b.to("cpu")
+            # Move born head graft (down/up) to CPU
+            if hasattr(self.model, "lm_head") and hasattr(self.model.lm_head, "down"):
+                self.model.lm_head.down.to("cpu")
+                self.model.lm_head.up.to("cpu")
+            # Move necrograft adapters to CPU
+            for layer in getattr(self.model, "model", self.model).layers if hasattr(getattr(self.model, "model", None), "layers") else []:
+                if hasattr(layer, "adapter"):
+                    layer.adapter.to("cpu")
+            print("[graft-offload] grafts moved to CPU", flush=True)
 
         # The real Elbàlor neurons living inside the loaded model (one per
         # grafted QSA adapter layer). Jervis's causality is these neurons' own
@@ -947,13 +984,15 @@ def _weights_available(model_path):
 
 
 def build_brain(backend="auto", model=BACKBONE_ID, adapter=None,
-                 local_files_only=False, quantize_base=False):
+                 local_files_only=False, quantize_base=False,
+                 offload_grafts=False):
     """Return (brain, description). Never silently pretends to be the 4B."""
     if backend == "retrieval":
         return RetrievalBrain(), "retrieval (no weights, persona-grounded)"
     if backend == "hf":
         return HFBrain(model, adapter, local_files_only=local_files_only,
-                       quantize_base=quantize_base), f"hf ({model})"
+                       quantize_base=quantize_base,
+                       offload_grafts=offload_grafts), f"hf ({model})"
     if _weights_available(model) or adapter:
         try:
             return HFBrain(model, adapter, local_files_only=local_files_only), f"hf ({model})"
