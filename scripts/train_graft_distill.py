@@ -55,6 +55,9 @@ def auto_score(response, prompt_row):
         score -= 0.2
     else:
         score += 0.1
+    # Think-tag penalty: suppress <think> spam from SFT leakage
+    if "<think>" in response:
+        score -= 0.3
 
     words = text.split()
     has_repeat = any(words[i] == words[i+1] == words[i+2] for i in range(len(words)-2))
