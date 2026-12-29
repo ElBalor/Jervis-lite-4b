@@ -318,10 +318,15 @@ def main():
                 ai = layer_idx - archd_start
                 if 0 <= ai < len(archd):
                     branch = archd[ai]
+                    _dev = next(branch.parameters()).device
+                    sh_d = sh.to(_dev)
+                    th_d = th.to(_dev)
                     with torch.set_grad_enabled(True):
-                        student_out = branch(sh)
+                        student_out = branch(sh_d)
                     with torch.no_grad():
-                        target_out = branch(th).detach()
+                        target_out = branch(th_d).detach()
+                    student_out = student_out.to(sh.device)
+                    target_out = target_out.to(th.device)
                     loss = F.mse_loss(student_out.float(), target_out.float())
                     if total_loss is None:
                         total_loss = loss
@@ -332,10 +337,15 @@ def main():
                 pi = layer_idx - phantom_start
                 if 0 <= pi < len(phantom):
                     branch = phantom[pi]
+                    _dev = next(branch.parameters()).device
+                    sh_d = sh.to(_dev)
+                    th_d = th.to(_dev)
                     with torch.set_grad_enabled(True):
-                        student_out = branch(sh)
+                        student_out = branch(sh_d)
                     with torch.no_grad():
-                        target_out = branch(th).detach()
+                        target_out = branch(th_d).detach()
+                    student_out = student_out.to(sh.device)
+                    target_out = target_out.to(th.device)
                     loss = F.mse_loss(student_out.float(), target_out.float())
                     if total_loss is None:
                         total_loss = loss
