@@ -672,39 +672,44 @@ class HFBrain:
 
         # Offload grafts to CPU to save GPU VRAM. The base model stays on GPU
         # (4-bit, fast). Grafts (complex64, 507M params) run on CPU.
-        # A wrapper moves activations GPU->CPU, runs graft, moves back.
+        # Monkey-patch each graft's forward to move data GPU->CPU->GPU.
         if getattr(self, "_offload_grafts", False):
-            import torch.nn as nn
+            import types
 
-            class _CpuGraft(nn.Module):
-                def __init__(self, graft):
-                    super().__init__()
-                    self.graft = graft.cpu()
-
-                def forward(self, *args, **kwargs):
-                    dev = args[0].device if args else kwargs.get("hidden_states", kwargs.get("x")).device
+            def _make_cpu_forward(orig_forward):
+                def cpu_forward(self, *args, **kwargs):
+                    dev = None
+                    for a in args:
+                        if torch.is_tensor(a):
+                            dev = a.device
+                            break
+                    if dev is None:
+                        for v in kwargs.values():
+                            if torch.is_tensor(v):
+                                dev = v.device
+                                break
                     cpu_args = tuple(a.to("cpu") if torch.is_tensor(a) else a for a in args)
                     cpu_kwargs = {k: (v.to("cpu") if torch.is_tensor(v) else v) for k, v in kwargs.items()}
-                    out = self.graft(*cpu_args, **cpu_kwargs)
+                    out = orig_forward(*cpu_args, **cpu_kwargs)
                     if isinstance(out, tuple):
                         return tuple(o.to(dev) if torch.is_tensor(o) else o for o in out)
                     return out.to(dev) if torch.is_tensor(out) else out
+                return cpu_forward
 
-            # Move archd branches to CPU
+            # Patch archd branches
             for b in getattr(self, "archd_branches", []):
                 b.to("cpu")
-            # Move phantom branches to CPU
+                b.forward = types.MethodType(_make_cpu_forward(type(b).forward), b)
+            # Patch phantom branches
             for b in getattr(self, "phantom_branches", []):
                 b.to("cpu")
-            # Move born head graft (down/up) to CPU
-            if hasattr(self.model, "lm_head") and hasattr(self.model.lm_head, "down"):
-                self.model.lm_head.down.to("cpu")
-                self.model.lm_head.up.to("cpu")
-            # Move necrograft adapters to CPU
-            for layer in getattr(self.model, "model", self.model).layers if hasattr(getattr(self.model, "model", None), "layers") else []:
+                b.forward = types.MethodType(_make_cpu_forward(type(b).forward), b)
+            # Patch necrograft adapters
+            for layer in (getattr(self.model, "model", self.model).layers if hasattr(getattr(self.model, "model", None), "layers") else []):
                 if hasattr(layer, "adapter"):
                     layer.adapter.to("cpu")
-            print("[graft-offload] grafts moved to CPU", flush=True)
+                    layer.adapter.forward = types.MethodType(_make_cpu_forward(type(layer.adapter).forward), layer.adapter)
+            print("[graft-offload] grafts moved to CPU with device transfer", flush=True)
 
         # The real Elbàlor neurons living inside the loaded model (one per
         # grafted QSA adapter layer). Jervis's causality is these neurons' own
