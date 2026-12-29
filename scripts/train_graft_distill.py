@@ -142,8 +142,12 @@ def main():
     args = ap.parse_args()
 
     from jervis.brain import build_brain
-    _lfo = True if args.model and pathlib.Path(args.model).is_dir() and (pathlib.Path(args.model) / "config.json").exists() else False
-    brain, desc = build_brain("hf" if args.model else "auto", args.model or "Qwen/Qwen3-4B-Instruct-2507", local_files_only=_lfo, quantize_base=True, offload_grafts=False)
+    _model = args.model or "Qwen/Qwen3-VL-4B-Instruct"
+    _lfo = True if _model and pathlib.Path(_model).is_dir() and (pathlib.Path(_model) / "config.json").exists() else False
+    if not _lfo and pathlib.Path(_model).is_dir():
+        # Local dir exists but no config.json yet — still treat as local
+        _lfo = True
+    brain, desc = build_brain("hf" if _model else "auto", _model, local_files_only=_lfo, quantize_base=True, offload_grafts=False)
     print("brain:", desc)
 
     model = brain.model
