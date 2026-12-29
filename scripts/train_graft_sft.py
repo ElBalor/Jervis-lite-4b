@@ -228,7 +228,7 @@ def main():
                 min_seq = min(student_out.shape[1], target_out.shape[1])
                 student_out = student_out[:, :min_seq, :]
                 target_out = target_out[:, :min_seq, :]
-                loss = F.mse_loss(student_out.float(), target_out.float())
+                loss = F.mse_loss(student_out.float(), target_out.float(), reduction="mean")
                 if total_loss is None:
                     total_loss = loss
                 else:
@@ -249,14 +249,18 @@ def main():
                 min_seq = min(student_out.shape[1], target_out.shape[1])
                 student_out = student_out[:, :min_seq, :]
                 target_out = target_out[:, :min_seq, :]
-                loss = F.mse_loss(student_out.float(), target_out.float())
+                loss = F.mse_loss(student_out.float(), target_out.float(), reduction="mean")
                 if total_loss is None:
                     total_loss = loss
                 else:
                     total_loss = total_loss + loss
 
         if total_loss is not None and total_loss.requires_grad:
+            # Normalize by number of contributing layers to prevent scale amplification
+            n_contrib = max(1, sum(1 for li in range(num_layers) if li in graft_layer_set and li + 1 < n_hs))
+            total_loss = total_loss / n_contrib
             total_loss.backward()
+            torch.nn.utils.clip_grad_norm_(trainable, max_norm=1.0)
             optimizer.step()
             if idx % 10 == 0:
                 print(f"  ex {idx+1}: loss={total_loss.item():.4f}")
