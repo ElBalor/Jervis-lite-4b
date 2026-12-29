@@ -143,10 +143,14 @@ def main():
 
     from jervis.brain import build_brain
     _model = args.model or "Qwen/Qwen3-VL-4B-Instruct"
-    _lfo = True if _model and pathlib.Path(_model).is_dir() and (pathlib.Path(_model) / "config.json").exists() else False
-    if not _lfo and pathlib.Path(_model).is_dir():
-        # Local dir exists but no config.json yet — still treat as local
-        _lfo = True
+    _p = pathlib.Path(_model)
+    if _p.is_dir() and not (_p / "config.json").exists():
+        print(f"ERROR: {_model} exists but has no config.json."
+              f" Run SFT training first to create a merged model.", flush=True)
+        sys.exit(1)
+    if not _p.is_dir():
+        print(f"Model path {_model} not found locally, will try HuggingFace hub.", flush=True)
+    _lfo = _p.is_dir() and (_p / "config.json").exists()
     brain, desc = build_brain("hf" if _model else "auto", _model, local_files_only=_lfo, quantize_base=True, offload_grafts=False)
     print("brain:", desc)
 
