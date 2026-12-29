@@ -690,7 +690,7 @@ class HFBrain:
                                 break
                     cpu_args = tuple(a.to("cpu") if torch.is_tensor(a) else a for a in args)
                     cpu_kwargs = {k: (v.to("cpu") if torch.is_tensor(v) else v) for k, v in kwargs.items()}
-                    out = orig_forward(*cpu_args, **cpu_kwargs)
+                    out = orig_forward(self, *cpu_args, **cpu_kwargs)
                     if isinstance(out, tuple):
                         return tuple(o.to(dev) if torch.is_tensor(o) else o for o in out)
                     return out.to(dev) if torch.is_tensor(out) else out
