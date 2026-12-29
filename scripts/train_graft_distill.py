@@ -198,14 +198,20 @@ def main():
     resp_file = out_dir / "responses.json"
 
     # Determine layer counts
-    num_layers = 0
-    try:
-        num_layers = len(model.model.layers)
-    except Exception:
-        try:
-            num_layers = len(model.model.language_model.model.layers)
-        except Exception:
-            num_layers = 0
+    # Find decoder layers (VL models nest them under language_model)
+    import torch.nn as _nn
+    _found = []
+    def _rec(m):
+        if isinstance(m, _nn.ModuleList) and len(m) > 0:
+            first = m[0]
+            if (hasattr(first, "self_attn") or hasattr(first, "attention")
+                    or hasattr(first, "mlp")):
+                _found.append(m)
+        for c in m.children():
+            _rec(c)
+    _rec(model)
+    _layers = max(_found, key=lambda x: len(x)) if _found else None
+    num_layers = len(_layers) if _layers is not None else 0
     archd_start = max(0, num_layers - len(archd))
     phantom_start = max(0, num_layers - len(phantom))
     graft_layer_set = set(range(archd_start, num_layers)) | set(range(phantom_start, num_layers))
