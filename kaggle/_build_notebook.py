@@ -74,6 +74,8 @@ print("archd saved:", pathlib.Path("/kaggle/working/jervis-run/merged/archd_bran
 
     code("""# GRPO smoke (no model needed)
 !python scripts/train_grpo_think.py --dry-run --data /kaggle/working/Jervis-lite-4b/data/jervis_grpo.jsonl""")
+    code("""# Graft-only distill (causal memory as free side-effect state, no OOM)
+!python scripts/train_graft_distill.py --model /kaggle/working/jervis-run/merged --data /kaggle/working/Jervis-lite-4b/data/jervis_grpo_human.jsonl --group 3 --out /kaggle/working/jervis-distill 2>&1 | tail -40""")
     code("""# GRPO on the merged model (run after training finishes)
 !python scripts/train_grpo_think.py --model /kaggle/working/jervis-run/merged --data /kaggle/working/Jervis-lite-4b/data/jervis_grpo.jsonl --limit 30 --group 4 --out /kaggle/working/grpo_winners.jsonl""")
 
