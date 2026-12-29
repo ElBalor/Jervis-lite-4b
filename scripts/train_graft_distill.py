@@ -246,7 +246,7 @@ def main():
                 output = model.generate(**inputs, max_new_tokens=200, do_sample=True, temperature=0.7, top_p=0.9, pad_token_id=eos_id, eos_token_id=eos_id)
                 resp = tok.decode(output[0][inputs["input_ids"].shape[-1]:], skip_special_tokens=True)
             responses.append(resp)
-            print(f"\n  [{g+1}] {resp[:80]}...\n")
+            print(f"\n  [{g+1}] {resp}\n")
 
         # Score responses
         scores = [auto_score(r, row) for r in responses]
