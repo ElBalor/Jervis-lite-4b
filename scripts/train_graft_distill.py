@@ -303,6 +303,7 @@ def main():
 
             student_full = prompt_text + responses[g]
             student_hs, _ = cache_hidden_states(model, tok, student_full, device)
+            print(f"  [dbg] student_hs={len(student_hs)} target_hs={len(target_hs)} num_layers={num_layers} device={device}")
 
             optimizer.zero_grad()
             total_loss = None
