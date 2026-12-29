@@ -307,8 +307,11 @@ def main():
             optimizer.zero_grad()
             total_loss = None
 
+            n_hs = len(student_hs)
             for layer_idx in range(num_layers):
                 if layer_idx not in graft_layer_set:
+                    continue
+                if layer_idx + 1 >= n_hs:
                     continue
                 # hidden_states[layer_idx+1] = output of layer layer_idx
                 sh = student_hs[layer_idx + 1]
