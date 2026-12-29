@@ -327,6 +327,10 @@ def main():
                         target_out = branch(th_d).detach()
                     student_out = student_out.to(sh.device)
                     target_out = target_out.to(th.device)
+                    # Handle different sequence lengths (truncate to min)
+                    min_seq = min(student_out.shape[1], target_out.shape[1])
+                    student_out = student_out[:, :min_seq, :]
+                    target_out = target_out[:, :min_seq, :]
                     loss = F.mse_loss(student_out.float(), target_out.float())
                     if total_loss is None:
                         total_loss = loss
@@ -346,6 +350,9 @@ def main():
                         target_out = branch(th_d).detach()
                     student_out = student_out.to(sh.device)
                     target_out = target_out.to(th.device)
+                    min_seq = min(student_out.shape[1], target_out.shape[1])
+                    student_out = student_out[:, :min_seq, :]
+                    target_out = target_out[:, :min_seq, :]
                     loss = F.mse_loss(student_out.float(), target_out.float())
                     if total_loss is None:
                         total_loss = loss
