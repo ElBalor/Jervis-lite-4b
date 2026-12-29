@@ -265,7 +265,7 @@ def main():
     out_dir = pathlib.Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    checkpoint_path = out_dir / "distill_checkpoint.pt"
+    checkpoint_path = out_dir / "jervis-lite-4b-checkpoint"
     resp_file = out_dir / "responses.json"
 
     # Determine layer counts
