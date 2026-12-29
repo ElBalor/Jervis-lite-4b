@@ -39,6 +39,7 @@ def load_rows(path):
 
 
 def auto_score(response, prompt_row):
+    """Bulletproof auto-scorer: catches garbage, repetition, wrong language, think spam."""
     score = 0.0
     text = response.lower().strip()
     answer = prompt_row.get("answer", "")
@@ -46,29 +47,37 @@ def auto_score(response, prompt_row):
     min_s = checks.get("min_sentences", 1)
     max_s = checks.get("max_sentences", 6)
 
+    # 1. Identity (0.3) --- Jervis not Qwen
     if "jervis" in text or "heylel" in text or "s.t.a.r.l.a.b" in text or "starlab" in text:
         score += 0.3
     if "qwen" in text or "alibaba" in text or "tongyi" in text:
         score -= 0.4
-    # First-person check: penalize third-person narration
-    if not re.search(r"i|i'm|i am", text):
-        score -= 0.2
-    else:
-        score += 0.1
-    # Think-tag penalty: suppress <think> spam from SFT leakage
-    if "<think>" in response:
+
+    # 2. Language check: must be English
+    non_ascii = sum(1 for c in response if ord(c) > 127)
+    if non_ascii > len(response) * 0.1:
+        score -= 0.5
+    if any(chr(0x4e00) <= c <= chr(0x9fff) or chr(0x3040) <= c <= chr(0x309f) or chr(0x30a0) <= c <= chr(0x30ff) for c in response):
+        score -= 0.5
+
+    # 3. Think-tag penalty: suppress <think> spam
+    if "<think>" in response.lower():
+        score -= 0.5
+    think_count = response.lower().count("<think>")
+    if think_count > 2:
         score -= 0.3
 
+    # 4. No repetition (0.2)
     words = text.split()
-    has_repeat = any(words[i] == words[i+1] == words[i+2] for i in range(len(words)-2))
-    trigrams = [tuple(words[i:i+3]) for i in range(len(words)-2)]
+    has_repeat = any(words[i] == words[i+1] == words[i+2] for i in range(len(words)-2)) if len(words) >= 3 else False
+    trigrams = [tuple(words[i:i+3]) for i in range(len(words)-2)] if len(words) >= 3 else []
     trigram_counts = {}
     for tg in trigrams:
         trigram_counts[tg] = trigram_counts.get(tg, 0) + 1
     has_trigram_repeat = any(c >= 3 for c in trigram_counts.values())
     has_phrase_repeat = False
-    for n in range(4, min(8, len(words)//2)):
-        phrases = [tuple(words[i:i+n]) for i in range(len(words)-n)]
+    for n in range(4, min(8, len(words)//2 + 1)):
+        phrases = [tuple(words[i:i+n]) for i in range(len(words)-n)] if len(words) >= n else []
         seen = set()
         for ph in phrases:
             if ph in seen:
@@ -78,9 +87,16 @@ def auto_score(response, prompt_row):
     if not (has_repeat or has_trigram_repeat or has_phrase_repeat):
         score += 0.2
     else:
-        score -= 0.2
+        score -= 0.3
 
-    sentences = [s.strip() for s in re.split(r'[.!?]+', response) if s.strip()]
+    # 5. First-person check
+    if not any(w in text.split() for w in ["i", "i'm", "i'm", "i am"]):
+        score -= 0.2
+    else:
+        score += 0.1
+
+    # 6. Length (0.15)
+    sentences = [s.strip() for s in __import__("re").split(r'[.!?]+', response) if s.strip()]
     n_sent = len(sentences)
     if min_s <= n_sent <= max_s:
         score += 0.15
@@ -89,29 +105,37 @@ def auto_score(response, prompt_row):
     else:
         score -= 0.1
 
+    # 7. Content match with ground truth (0.25)
     if answer:
-        key_words = set(w.lower() for w in re.findall(r'\b\w{4,}\b', answer))
-        resp_words = set(w.lower() for w in re.findall(r'\b\w{4,}\b', response))
+        key_words = set(w.lower() for w in __import__("re").findall(r'\w{4,}', answer))
+        resp_words = set(w.lower() for w in __import__("re").findall(r'\w{4,}', response))
         if key_words:
             overlap = len(key_words & resp_words) / len(key_words)
             score += 0.25 * min(overlap * 2, 1.0)
 
-    if not re.search(r'[^\s]{20,}', response):
+    # 8. Coherence (0.1) - no gibberish
+    if not __import__("re").search(r'[^\s]{20,}', response):
         score += 0.1
 
+    # 9. EOS quality (0.1)
     stripped = response.strip()
     if stripped and stripped[-1] in '.!?':
         score += 0.05
-    if re.search(r'(.)\1{5,}', response):
+    if __import__("re").search(r'(.){5,}', response):
         score -= 0.1
     words = response.split()
     if len(words) > 20 and len(set(words)) < len(words) * 0.3:
-        score -= 0.15
-    sents = [s.strip() for s in re.split(r'[.!?]+', response) if s.strip()]
+        score -= 0.2
+    sents = [s.strip() for s in __import__("re").split(r'[.!?]+', response) if s.strip()]
     if len(sents) > 3:
         sent_set = set(sents)
         if len(sent_set) < len(sents) * 0.5:
-            score -= 0.15
+            score -= 0.2
+
+    # 10. Minimum content check
+    real_words = [w for w in words if len(w) >= 2 and w.isalpha()]
+    if len(real_words) < 3:
+        score -= 0.3
 
     return max(0.0, min(1.0, score))
 
