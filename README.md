@@ -95,6 +95,39 @@ automatically before packaging.
 
 ---
 
+## Agentic Deployment (Hermes Agent / HF Spaces)
+
+**What Jervis already has for agentic use:**
+- Causal memory (C_obs, C_do, C_struct) — these ARE the graph. C_do stores
+  interventional edges, C_struct stores cross-domain invariants. No separate
+  graph database needed.
+- Eternal KV diary — persistent memory store.
+- RetrievalBrain — grounded answerer over identity dataset + architecture facts.
+
+**What is missing (implement these):**
+1. Tool/function calling schema — Hermes Agent needs a tool registry so
+   Jervis knows what tools it can use and in what order. Wire this into the
+   model's chat template, not the model weights. This is a deployment concern.
+2. Session management — per-user conversation state for multi-user serving.
+   Use FastAPI with session IDs. The Eternal KV diary is per-model, not
+   per-user — add a session layer on top.
+3. Multi-step reasoning chains — persist causal state (C_do, C_struct)
+   across turns within a session instead of resetting per prompt.
+4. Retrieval integration — connect RetrievalBrain to the HF model so
+   Jervis can retrieve facts and reason over them.
+
+**What you do NOT need (don't make this mistake):**
+- A separate graph database (Neo4j etc.) — overkill. The causal memory
+  matrices ARE the graph. Adding nodes/edges would duplicate what C_do and
+  C_struct already do.
+- A knowledge graph — the SFT data + RetrievalBrain already serve as the
+  fact base.
+- Complex orchestration layer — the model's causal memory handles reasoning.
+  The deployment layer only needs tools + sessions.
+- Don't add graph structure to the model. The causal memory is already the
+  graph. Adding nodes/edges would duplicate existing functionality.
+
+
 ## What is actually running
 
 Two backends behind one persona:
