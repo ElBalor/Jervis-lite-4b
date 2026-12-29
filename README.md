@@ -224,11 +224,11 @@ cache is the named next step, not a claim made here.
 
 ## The data
 
-`data/jervis_sft.jsonl` — 354 rows, one system prompt (15 identity rows,
-14 thinking rows among them). Core pairs live in `jervis/dataset.py`
-(117 pairs, incl. the plain-question think-first examples); rebuild the
-shipped files with `python scripts/add_thinking.py` and
-`python scripts/make_sft_0p5b.py`.
+`data/reasoning_cmd.jsonl` — 2500 converted Q/A examples (code, math,
+reasoning) ready for the CMD training regime. Identity prompts live in
+`data/jervis_grpo_human.jsonl` (240 prompts). Core pairs live in
+`jervis/dataset.py` (117 pairs, incl. the plain-question think-first
+examples).
 
 Small on purpose. A persona trained on thousands of rows starts reciting; a
 few hundred deliberate rows keeps a voice that can still think.
