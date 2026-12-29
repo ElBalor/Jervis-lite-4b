@@ -50,6 +50,11 @@ def auto_score(response, prompt_row):
         score += 0.3
     if "qwen" in text or "alibaba" in text or "tongyi" in text:
         score -= 0.4
+    # First-person check: penalize third-person narration
+    if not re.search(r"i|i'm|i am", text):
+        score -= 0.2
+    else:
+        score += 0.1
 
     words = text.split()
     has_repeat = any(words[i] == words[i+1] == words[i+2] for i in range(len(words)-2))
