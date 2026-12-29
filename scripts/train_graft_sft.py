@@ -1,16 +1,7 @@
 """SFT-CMD: graft-only distillation with ground truth as target.
 
-No generation. No scoring. No groups. Just:
-  1. Freeze base model.
-  2. Run base on prompt -> cache hidden states (no_grad).
-  3. Run base on ground truth answer -> get target hidden states (no_grad).
-  4. Run grafts on cached prompt hidden states (with_grad).
-  5. MSE loss: graft(prompt_hs) vs graft(answer_hs).detach().
-  6. Backward through grafts only.
-  7. Causal memory writes as free side effects (no_grad inside neuron).
-
-Causal memory (C_obs, C_do, C_struct) updates during every forward pass
-as side effects, under no_grad. They are state, not weights.
+No generation. No scoring. No groups. Ground truth as target.
+After training: saves full deployable folder (base + grafts as separate files).
 """
 from __future__ import annotations
 
@@ -85,7 +76,6 @@ def cache_hidden_states(model, tok, text, device):
 
 
 def reset_causal_memory(archd, phantom):
-    """Reset causal memory buffers between examples (prevent cross-sample bleed)."""
     for branch in archd:
         for sub in (getattr(branch, "mlp", None),):
             if sub is None:
@@ -103,7 +93,6 @@ def reset_causal_memory(archd, phantom):
     for branch in phantom:
         if hasattr(branch, "reset"):
             branch.reset()
-
 
 def main():
     ap = argparse.ArgumentParser()
@@ -149,21 +138,20 @@ def main():
             if p not in trainable:
                 trainable.append(p)
 
-    print(f"  trainable params: {sum(p.numel() for p in trainable):,}")
+    print("  trainable params:", sum(p.numel() for p in trainable))
     if not trainable:
         raise RuntimeError("No trainable params found!")
 
     optimizer = torch.optim.AdamW(trainable, lr=args.lr)
 
     rows = load_rows(args.data)
-    print(f"prompts: {len(rows)}")
+    print(f"examples: {len(rows)}")
 
     out_dir = pathlib.Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     checkpoint_path = out_dir / "jervis-lite-4b-checkpoint"
 
-    # Find decoder layers
     import torch.nn as _nn
     _found = []
     def _rec(m):
@@ -188,17 +176,15 @@ def main():
         start_idx = ckpt.get("prompt_idx", 0)
         model.load_state_dict(ckpt["model_state"], strict=False)
         optimizer.load_state_dict(ckpt["optimizer_state"])
-        print(f"  resuming from prompt {start_idx}")
+        print(f"  resuming from example {start_idx}")
 
     for idx in range(start_idx, len(rows)):
         row = rows[idx]
         prompt = row["messages"][-1]["content"] if "messages" in row else row.get("prompt", "")
         answer = row.get("answer", "")
-        print(f"\n{'='*60}")
-        print(f"EXAMPLE {idx+1}/{len(rows)}: {prompt[:80]}...")
-        print(f"{'='*60}")
+        if idx % 100 == 0:
+            print(f"EXAMPLE {idx+1}/{len(rows)}")
 
-        # Reset causal memory between examples (prevent cross-sample bleed)
         reset_causal_memory(archd, phantom)
 
         messages = [
@@ -207,12 +193,132 @@ def main():
         ]
         prompt_text = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
 
-        # Cache hidden states: base model on prompt (no_grad, no grafts)
         saved_hooks = disable_graft_hooks(model)
         prompt_hs = cache_hidden_states(model, tok, prompt_text, device)
 
-        # Cache hidden states: base model on ground truth answer (no_grad)
         answer_text = prompt_text + answer
         answer_hs = cache_hidden_states(model, tok, answer_text, device)
 
-        reenable_graft
+        reenable_graft_hooks(saved_hooks)
+
+        optimizer.zero_grad()
+        total_loss = None
+        n_hs = len(prompt_hs)
+
+        for layer_idx in range(num_layers):
+            if layer_idx not in graft_layer_set:
+                continue
+            if layer_idx + 1 >= n_hs:
+                continue
+            ph = prompt_hs[layer_idx + 1]
+            ah = answer_hs[layer_idx + 1]
+
+            ai = layer_idx - archd_start
+            if 0 <= ai < len(archd):
+                branch = archd[ai]
+                _dev = next(branch.parameters()).device
+                ph_d = ph.to(_dev)
+                ah_d = ah.to(_dev)
+                with torch.set_grad_enabled(True):
+                    student_out = branch(ph_d)
+                with torch.no_grad():
+                    target_out = branch(ah_d).detach()
+                student_out = student_out.to(ph.device)
+                target_out = target_out.to(ah.device)
+                min_seq = min(student_out.shape[1], target_out.shape[1])
+                student_out = student_out[:, :min_seq, :]
+                target_out = target_out[:, :min_seq, :]
+                loss = F.mse_loss(student_out.float(), target_out.float())
+                if total_loss is None:
+                    total_loss = loss
+                else:
+                    total_loss = total_loss + loss
+
+            pi = layer_idx - phantom_start
+            if 0 <= pi < len(phantom):
+                branch = phantom[pi]
+                _dev = next(branch.parameters()).device
+                ph_d = ph.to(_dev)
+                ah_d = ah.to(_dev)
+                with torch.set_grad_enabled(True):
+                    student_out = branch(ph_d)
+                with torch.no_grad():
+                    target_out = branch(ah_d).detach()
+                student_out = student_out.to(ph.device)
+                target_out = target_out.to(ah.device)
+                min_seq = min(student_out.shape[1], target_out.shape[1])
+                student_out = student_out[:, :min_seq, :]
+                target_out = target_out[:, :min_seq, :]
+                loss = F.mse_loss(student_out.float(), target_out.float())
+                if total_loss is None:
+                    total_loss = loss
+                else:
+                    total_loss = total_loss + loss
+
+        if total_loss is not None and total_loss.requires_grad:
+            total_loss.backward()
+            optimizer.step()
+            if idx % 10 == 0:
+                print(f"  ex {idx+1}: loss={total_loss.item():.4f}")
+        else:
+            if idx % 100 == 0:
+                print("  (no loss computed)")
+
+        model.eval()
+
+        if (idx + 1) % args.checkpoint_every == 0:
+            torch.save({
+                "prompt_idx": idx + 1,
+                "model_state": model.state_dict(),
+                "optimizer_state": optimizer.state_dict(),
+            }, checkpoint_path)
+            print(f"  CHECKPOINT saved at example {idx+1}")
+
+    # MERGE: save full deployable folder (base + grafts as separate files)
+    print("[MERGE] Saving full deployable model folder...")
+    model.save_pretrained(out_dir, safe_serialization=True)
+    tok.save_pretrained(out_dir)
+    print(f"  base model + tokenizer saved to {out_dir}")
+
+    # Save dataset alongside model
+    import shutil
+    data_src = pathlib.Path(args.data)
+    if data_src.exists():
+        shutil.copy2(data_src, out_dir / data_src.name)
+        print(f"  dataset copied -> {out_dir / data_src.name}")
+    else:
+        print(f"  WARNING: dataset not found at {data_src}")
+
+    if archd:
+        try:
+            from jervis.phantom_graft import save_archd_branch
+            path = save_archd_branch(archd, out_dir)
+            print(f"  archd branch -> {path}")
+        except Exception as e:
+            print(f"  archd save failed: {e}")
+            torch.save({"state": [b.state_dict() for b in archd]}, out_dir / "archd_branch.pt")
+            print("  archd branch (fallback) -> " + str(out_dir / "archd_branch.pt"))
+
+    if phantom:
+        try:
+            from jervis.phantom_graft import save_phantom_gate
+            path = save_phantom_gate(phantom, out_dir)
+            print(f"  phantom gate -> {path}")
+        except Exception as e:
+            print(f"  phantom save failed: {e}")
+            torch.save({"state": [b.state_dict() for b in phantom]}, out_dir / "phantom_gate.pt")
+            print("  phantom gate (fallback) -> " + str(out_dir / "phantom_gate.pt"))
+
+    torch.save({
+        "prompt_idx": len(rows),
+        "model_state": model.state_dict(),
+        "optimizer_state": optimizer.state_dict(),
+    }, checkpoint_path)
+    print(chr(10) + "DONE. " + str(len(rows)) + " examples processed.")
+    print(f"Checkpoint: {checkpoint_path}")
+    print(f"Deployable folder: {out_dir}")
+    print("Anyone can load with: build_brain(hf, out_dir)")
+
+
+if __name__ == "__main__":
+    main()
