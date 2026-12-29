@@ -96,7 +96,7 @@ def auto_score(response, prompt_row):
         score += 0.1
 
     # 6. Length (0.15)
-    sentences = [s.strip() for s in __import__("re").split(r'[.!?]+', response) if s.strip()]
+    sentences = [s.strip() for s in re.split(r'[.!?]+', response) if s.strip()]
     n_sent = len(sentences)
     if min_s <= n_sent <= max_s:
         score += 0.15
@@ -107,26 +107,26 @@ def auto_score(response, prompt_row):
 
     # 7. Content match with ground truth (0.25)
     if answer:
-        key_words = set(w.lower() for w in __import__("re").findall(r'\w{4,}', answer))
-        resp_words = set(w.lower() for w in __import__("re").findall(r'\w{4,}', response))
+        key_words = set(w.lower() for w in re.findall(r'\w{4,}', answer))
+        resp_words = set(w.lower() for w in re.findall(r'\w{4,}', response))
         if key_words:
             overlap = len(key_words & resp_words) / len(key_words)
             score += 0.25 * min(overlap * 2, 1.0)
 
     # 8. Coherence (0.1) - no gibberish
-    if not __import__("re").search(r'[^\s]{20,}', response):
+    if not re.search(r'[^\s]{20,}', response):
         score += 0.1
 
     # 9. EOS quality (0.1)
     stripped = response.strip()
     if stripped and stripped[-1] in '.!?':
         score += 0.05
-    if __import__("re").search(r'(.){5,}', response):
+    if re.search(r'(.){5,}', response):
         score -= 0.1
     words = response.split()
     if len(words) > 20 and len(set(words)) < len(words) * 0.3:
         score -= 0.2
-    sents = [s.strip() for s in __import__("re").split(r'[.!?]+', response) if s.strip()]
+    sents = [s.strip() for s in re.split(r'[.!?]+', response) if s.strip()]
     if len(sents) > 3:
         sent_set = set(sents)
         if len(sent_set) < len(sents) * 0.5:
