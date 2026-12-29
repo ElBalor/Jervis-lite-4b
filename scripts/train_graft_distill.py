@@ -125,11 +125,48 @@ def reenable_graft_hooks(saved):
 
 def cache_hidden_states(model, tok, text, device):
     inputs = tok(text=text, return_tensors="pt").to(device)
-    print(f"    [dbg2] input_keys={list(inputs.keys())} input_ids_shape={inputs['input_ids'].shape}")
+    # Use forward hooks to capture hidden states (VL model skips them for text-only inputs)
+    captured = {}
+    hooks = []
+    # Find decoder layers
+    import torch.nn as _nn
+    _found = []
+    def _rec(m):
+        if isinstance(m, _nn.ModuleList) and len(m) > 0:
+            first = m[0]
+            if (hasattr(first, "self_attn") or hasattr(first, "attention")
+                    or hasattr(first, "mlp")):
+                _found.append(m)
+        for c in m.children():
+            _rec(c)
+    _rec(model)
+    _layers = max(_found, key=lambda x: len(x)) if _found else None
+    if _layers is not None:
+        for i, layer in enumerate(_layers):
+            def _hook(mod, inp, out, idx=i):
+                # out may be tuple (hidden_states, ...) or just tensor
+                h = out[0] if isinstance(out, tuple) else out
+                captured[idx] = h.detach()
+            hooks.append(layer.register_forward_hook(_hook))
     with torch.no_grad():
-        outputs = model(**inputs, output_hidden_states=True)
-    hidden_states = outputs.hidden_states
-    print(f"    [dbg2] num_hidden_states={len(hidden_states)} output_keys={list(outputs.keys()) if hasattr(outputs, 'keys') else 'N/A'}")
+        outputs = model(**inputs)
+    # Remove hooks
+    for h in hooks:
+        h.remove()
+    # Build hidden_states tuple: [embedding, layer0, layer1, ..., layerN]
+    # We only have decoder layer outputs, so prepend None for embedding
+    # Actually, grafts are on top layers, so we just need those
+    # Build a list aligned with layer indices
+    num_l = len(_layers) if _layers is not None else 0
+    hidden_states = [None] * (num_l + 1)  # index 0 = embedding (unused)
+    for idx, h in captured.items():
+        hidden_states[idx + 1] = h
+    # Fill embedding slot with first available or zeros
+    if hidden_states[1] is not None:
+        hidden_states[0] = hidden_states[1]  # placeholder
+    # Filter out None
+    hidden_states = tuple(h if h is not None else hidden_states[1] for h in hidden_states)
+    print(f"    [dbg2] input_keys={list(inputs.keys())} input_ids_shape={inputs['input_ids'].shape} captured_layers={len(captured)}")
     return hidden_states, inputs
 
 
