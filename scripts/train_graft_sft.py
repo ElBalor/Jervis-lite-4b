@@ -99,7 +99,7 @@ def main():
     ap.add_argument("--model", default="")
     ap.add_argument("--data", default=str(ROOT / "data" / "jervis_cmd_merged.jsonl"))
     ap.add_argument("--out", default="/kaggle/working/jervis-cmd-sft")
-    ap.add_argument("--lr", type=float, default=1e-6)
+    ap.add_argument("--lr", type=float, default=5e-7)
     ap.add_argument("--checkpoint-every", type=int, default=100)
     args = ap.parse_args()
 
