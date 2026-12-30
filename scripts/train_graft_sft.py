@@ -99,7 +99,7 @@ def main():
     ap.add_argument("--model", default="")
     ap.add_argument("--data", default=str(ROOT / "data" / "jervis_cmd_merged.jsonl"))
     ap.add_argument("--out", default="/kaggle/working/jervis-cmd-sft")
-    ap.add_argument("--lr", type=float, default=2e-5)
+    ap.add_argument("--lr", type=float, default=1e-5)
     ap.add_argument("--checkpoint-every", type=int, default=100)
     args = ap.parse_args()
 
@@ -144,6 +144,16 @@ def main():
 
     optimizer = torch.optim.AdamW(trainable, lr=args.lr)
 
+    import math
+    warmup_steps = 500
+    total_steps = len(rows)
+    def lr_lambda(step):
+        if step < warmup_steps:
+            return step / max(1, warmup_steps)
+        progress = (step - warmup_steps) / max(1, total_steps - warmup_steps)
+        return 0.5 * (1.0 + math.cos(math.pi * progress))
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
+
     rows = load_rows(args.data)
     print(f"examples: {len(rows)}")
 
@@ -183,7 +193,7 @@ def main():
         prompt = row["messages"][-1]["content"] if "messages" in row else row.get("prompt", "")
         answer = row.get("answer", "")
         if idx % 100 == 0:
-            print(f"EXAMPLE {idx+1}/{len(rows)}")
+            print(f"EXAMPLE {idx+1}/{len(rows)}  lr={scheduler.get_last_lr()[0]:.2e}")
 
         reset_causal_memory(archd, phantom)
 
@@ -262,6 +272,7 @@ def main():
             total_loss.backward()
             torch.nn.utils.clip_grad_norm_(trainable, max_norm=1.0)
             optimizer.step()
+            scheduler.step()
             if idx % 10 == 0:
                 print(f"  ex {idx+1}: loss={total_loss.item():.4f}")
         else:
