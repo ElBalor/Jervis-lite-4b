@@ -142,6 +142,7 @@ def main():
     if not trainable:
         raise RuntimeError("No trainable params found!")
 
+    rows = load_rows(args.data)
     optimizer = torch.optim.AdamW(trainable, lr=args.lr)
 
     import math
@@ -154,7 +155,6 @@ def main():
         return 0.5 * (1.0 + math.cos(math.pi * progress))
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
 
-    rows = load_rows(args.data)
     print(f"examples: {len(rows)}")
 
     out_dir = pathlib.Path(args.out)
