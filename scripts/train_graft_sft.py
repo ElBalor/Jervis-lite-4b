@@ -99,7 +99,7 @@ def main():
     ap.add_argument("--model", default="")
     ap.add_argument("--data", default=str(ROOT / "data" / "jervis_cmd_merged.jsonl"))
     ap.add_argument("--out", default="/kaggle/working/jervis-cmd-sft")
-    ap.add_argument("--lr", type=float, default=1e-5)
+    ap.add_argument("--lr", type=float, default=1e-6)
     ap.add_argument("--checkpoint-every", type=int, default=100)
     args = ap.parse_args()
 
@@ -146,7 +146,7 @@ def main():
     optimizer = torch.optim.AdamW(trainable, lr=args.lr)
 
     import math
-    warmup_steps = 500
+    warmup_steps = 1000
     total_steps = len(rows)
     def lr_lambda(step):
         if step < warmup_steps:
@@ -270,7 +270,7 @@ def main():
             n_contrib = max(1, sum(1 for li in range(num_layers) if li in graft_layer_set and li + 1 < n_hs))
             total_loss = total_loss / n_contrib
             total_loss.backward()
-            torch.nn.utils.clip_grad_norm_(trainable, max_norm=1.0)
+            torch.nn.utils.clip_grad_norm_(trainable, max_norm=0.1)
             optimizer.step()
             scheduler.step()
             if idx % 10 == 0:
