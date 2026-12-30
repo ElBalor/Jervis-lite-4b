@@ -40,7 +40,7 @@ def reenable_graft_hooks(saved):
 
 
 def cache_hidden_states(model, tok, text, device):
-    inputs = tok(text=text, return_tensors="pt").to(device)
+    inputs = tok(text=text, return_tensors="pt", truncation=True, max_length=512).to(device)
     captured = {}
     hooks = []
     import torch.nn as _nn
