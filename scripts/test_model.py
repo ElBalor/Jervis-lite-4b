@@ -27,7 +27,7 @@ device = next(model.parameters()).device
 model.eval()
 
 def generate(prompt, max_tokens=100, temp=0.7):
-    inputs = tok(prompt, return_tensors='pt').to(device)
+    inputs = tok(text=prompt, return_tensors='pt').to(device)
     with torch.no_grad():
         out = model.generate(
             **inputs,
