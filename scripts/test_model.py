@@ -4,6 +4,7 @@ sys.path.insert(0, '/kaggle/working/Jervis-lite-4b')
 
 # Find base model path
 possible_paths = [
+    '/kaggle/input/notebooks/elbalor/jervis-lite-4b-vl/Jervis-lite-4b',
     '/kaggle/input/notebooks/elbalor/jervis-lite-4b-vl',
     '/kaggle/input/datasets/hylelyaka/jervis-lite',
     '/kaggle/input/jervis-lite',
@@ -33,7 +34,7 @@ print(f"Brain: {desc}")
 # Load checkpoint
 ckpt_candidates = [
     '/kaggle/working/jervis-cmd-sft/jervis-lite-4b-checkpoint',
-    '/kaggle/input/notebooks/elbalor/jervis-lite-4b-vl/jervis-lite-4b-checkpoint',
+    '/kaggle/input/notebooks/elbalor/jervis-lite-4b-vl/jervis-cmd-sft/jervis-lite-4b-checkpoint',
 ]
 ckpt_path = None
 for c in ckpt_candidates:
