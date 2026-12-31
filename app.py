@@ -22,7 +22,7 @@ def respond(message, history):
 demo = gr.ChatInterface(
     respond,
     title="Jervis-lite 4B",
-    description="Jervis-lite 4B — 4 billion parameters, made by Heylel Yaka (Elbàlor), S.T.A.R.L.A.B xAI. Full architecture: QSA + Phantom Gate + Elbàlor Neuron + Mirror Dimension + Eternal KV.",
+    description="Jervis-lite 4B — 4 billion parameters, made by Heylel Yaka (Elbàlor), S.T.A.R.L.A.B xAI.",
     examples=[
         "Who are you?",
         "What is 2+2?",
@@ -33,4 +33,4 @@ demo = gr.ChatInterface(
 )
 
 if __name__ == "__main__":
-    demo.launch()
+    demo.launch(share=True, server_name="0.0.0.0")
