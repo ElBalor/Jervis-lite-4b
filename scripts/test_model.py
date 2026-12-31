@@ -21,23 +21,9 @@ ckpt = torch.load(CKPT_PATH, map_location='cpu')
 missing, unexpected = brain.model.load_state_dict(ckpt['model_state'], strict=False)
 print(f"Checkpoint loaded: {len(ckpt['model_state'])} keys, missing={len(missing)}, unexpected={len(unexpected)}")
 
-tok = brain.tok
-model = brain.model
-device = next(model.parameters()).device
-model.eval()
 
 def generate(prompt, max_tokens=100, temp=0.7):
-    inputs = tok(text=prompt, return_tensors='pt').to(device)
-    with torch.no_grad():
-        out = model.generate(
-            **inputs,
-            max_new_tokens=max_tokens,
-            temperature=temp,
-            do_sample=True,
-            top_p=0.9,
-            repetition_penalty=1.3,
-        )
-    return tok.decode(out[0], skip_special_tokens=True)
+    return brain.answer(prompt)
 
 # Test 1: Identity
 print("\n" + "="*60)
