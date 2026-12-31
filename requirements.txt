@@ -1,0 +1,11 @@
+torch>=2.0
+transformers>=4.40
+bitsandbytes>=0.46.1
+gradio>=4.0
+mirror-dimension>=0.3.0
+qsa-attention>=0.3.7
+necrograft
+elbalor-neuron
+phantom-gate
+accelerate
+safetensors
