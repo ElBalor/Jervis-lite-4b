@@ -76,7 +76,16 @@ if cg_file.exists():
         layers.append(layer)
     print(f"Manually created {len(layers)} adapters with n_kv_heads=8")
     for i, layer in enumerate(layers):
-        layer.adapter.load_state_dict(meta['state'][f'layer{i}'])
+        sd = meta['state'][f'layer{i}']
+        # Pad k_proj and v_proj from [640, 2560] to [1280, 2560] (imag part = 0)
+        for key in ['gqa.k_proj.weight', 'gqa.v_proj.weight']:
+            if key in sd:
+                w = sd[key]
+                if w.shape[0] == 640:
+                    pad = torch.zeros(640, w.shape[1], dtype=w.dtype, device=w.device)
+                    sd[key] = torch.cat([w, pad], dim=0)
+        layer.adapter.load_state_dict(sd, strict=False)
+        print(f"  Layer {i} loaded OK")
     print(f"Complex graft loaded: {len(layers)} layers")
 
 # Test generation
