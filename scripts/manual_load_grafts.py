@@ -1,0 +1,80 @@
+import sys, os, torch, pathlib, json, subprocess
+
+subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'mirror-dimension', 'qsa-attention', 'necrograft', 'elbalor-neuron', 'phantom-gate', 'bitsandbytes>=0.46.1'], check=False)
+
+sys.path.insert(0, '/kaggle/working/Jervis-lite-4b')
+
+MODEL_DIR = '/kaggle/working/jervis-lite-4b-complete'
+
+# Load base model
+from transformers import AutoModelForImageTextToText, AutoProcessor, BitsAndBytesConfig
+import torch
+
+bnb_config = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.bfloat16)
+model = AutoModelForImageTextToText.from_pretrained(
+    MODEL_DIR, quantization_config=bnb_config, device_map="auto",
+    max_memory={0: "7GiB", 1: "7GiB"}, local_files_only=True)
+tok = AutoProcessor.from_pretrained(MODEL_DIR, local_files_only=True)
+
+print(f"Base model loaded. Keys: {len(model.state_dict())}")
+
+# Load born head
+born_file = pathlib.Path(MODEL_DIR) / 'born_head.pt'
+if born_file.exists():
+    from jervis.born import GraftedBornHead
+    meta = torch.load(born_file, map_location='cpu')
+    vocab = model.get_output_embeddings().weight.shape[0]
+    hs = getattr(model.config, 'hidden_size', None) or getattr(getattr(model.config, 'text_config', None), 'hidden_size', None)
+    head = GraftedBornHead(model.lm_head, hs, vocab)
+    head.down.load_state_dict(meta['down'])
+    head.up.load_state_dict(meta['up'])
+    with torch.no_grad():
+        head.alpha.copy_(meta['alpha'])
+    model.lm_head = head
+    print("Born head loaded")
+
+# Load complex graft
+cg_file = pathlib.Path(MODEL_DIR) / 'complex_graft.pt'
+if cg_file.exists():
+    from qsa.complex_gqa import apply_complex_graft
+    meta = torch.load(cg_file, map_location='cpu')
+    hs = getattr(model.config, 'hidden_size', None) or getattr(getattr(model.config, 'text_config', None), 'hidden_size', None)
+    print(f"n_heads={meta['n_heads']}, n_kv_heads={meta['n_kv_heads']}, count={meta['count']}")
+    layers = apply_complex_graft(
+        model, d_model=hs, n_heads=meta['n_heads'], n_kv_heads=meta['n_kv_heads'],
+        num_upper_layers=meta['count'], memory_window=meta.get('memory_window', 1024))
+    for i, layer in enumerate(layers):
+        layer.adapter.load_state_dict(meta['state'][f'layer{i}'])
+    print(f"Complex graft loaded: {len(layers)} layers")
+
+# Test generation
+print("\n" + "="*60)
+print("GENERATION TEST")
+print("="*60)
+model.eval()
+device = next(model.parameters()).device
+
+def chat(msg, history=None):
+    messages = [{"role": "system", "content": "You are Jervis-lite 4B, the flagship model of S.T.A.R.L.A.B xAI. Your name is Jervis-lite 4B. You were created by Heylel Yaka (Elbàlor). You have 4 billion parameters."}]
+    for turn in (history or [])[-8:]:
+        messages.append({"role": turn["role"], "content": turn["content"]})
+    messages.append({"role": "user", "content": msg})
+    text = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+    ids = tok(text=text, return_tensors="pt").to(device)
+    with torch.no_grad():
+        out = model.generate(**ids, max_new_tokens=150, do_sample=True, temperature=0.7, top_p=0.9)
+    reply = tok.decode(out[0][ids["input_ids"].shape[-1]:], skip_special_tokens=True)
+    return reply.strip()
+
+tests = ["Who are you?", "Who created you?", "What is 2+2?", "Write a Python function to reverse a string.", "Are you ChatGPT?"]
+history = []
+for i, msg in enumerate(tests, 1):
+    reply = chat(msg, history)
+    print(f"\nTurn {i}: {msg}")
+    print(f"  Jervis: {reply[:200]}")
+    history.append({"role": "user", "content": msg})
+    history.append({"role": "assistant", "content": reply})
+
+print("\n" + "="*60)
+print("TEST COMPLETE")
+print("="*60)
