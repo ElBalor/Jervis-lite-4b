@@ -1,4 +1,9 @@
-import sys, os, torch, pathlib, json
+import sys, os, subprocess
+try:
+    import bitsandbytes
+except ImportError:
+    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'bitsandbytes>=0.46.1'], check=True)
+import torch, pathlib, json
 
 MODEL_DIR = '/kaggle/input/datasets/elbalor/jervis-lite-4b-saved'
 
