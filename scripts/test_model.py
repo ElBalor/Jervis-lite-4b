@@ -19,7 +19,10 @@ for p in possible_paths:
 if BASE_PATH is None:
     print("ERROR: Could not find base model. Checked:")
     for p in possible_paths:
-        print(f"  {p} -> exists={pathlib.Path(p).is_dir()}")
+        pp = pathlib.Path(p)
+        print(f"  {p} -> exists={pp.is_dir()}")
+        if pp.is_dir():
+            print(f"    contents: {list(pp.iterdir())[:10]}")
     sys.exit(1)
 
 from jervis.brain import build_brain
