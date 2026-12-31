@@ -1,5 +1,14 @@
-import sys, os, torch, pathlib, json
+import subprocess, sys
+# Install bitsandbytes if needed
+try:
+    import bitsandbytes
+    print(f"bitsandbytes {bitsandbytes.__version__} already installed")
+except ImportError:
+    print("Installing bitsandbytes...")
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "bitsandbytes>=0.46.1"], check=True)
+    print("Installed")
 
+import torch, pathlib, json, os
 sys.path.insert(0, '/kaggle/working/Jervis-lite-4b')
 
 MODEL_DIR = '/kaggle/input/notebooks/elbalor/jervis-lite-4b-vl/jervis-cmd-sft'
@@ -8,54 +17,23 @@ CKPT_PATH = pathlib.Path(MODEL_DIR) / 'jervis-lite-4b-checkpoint'
 print(f"Model dir: {MODEL_DIR}")
 print(f"Checkpoint exists: {CKPT_PATH.exists()}")
 
-# Load config
-config_path = pathlib.Path(MODEL_DIR) / 'config.json'
-config = json.loads(config_path.read_text())
-print(f"Model type: {config.get('model_type')}")
-print(f"Architectures: {config.get('architectures')}")
+from jervis.brain import build_brain
 
-from transformers import AutoConfig, AutoModelForImageTextToText, AutoTokenizer
+brain, desc = build_brain('hf', MODEL_DIR, local_files_only=True, quantize_base=True)
+print(f"Brain: {desc}")
 
-# Load config object
-hf_config = AutoConfig.from_pretrained(MODEL_DIR, local_files_only=True)
-# Remove quantization config to avoid bitsandbytes
-hf_config.quantization_config = None
-
-# Create model from config (no weights)
-print("Creating model from config...")
-model = AutoModelForImageTextToText.from_config(hf_config, torch_dtype=torch.bfloat16)
-print(f"Model created: {sum(p.numel() for p in model.parameters()):,} params")
-
-# Load checkpoint state dict
-print("Loading checkpoint weights...")
+# Load checkpoint grafts (strict=False to handle graft weights)
 ckpt = torch.load(CKPT_PATH, map_location='cpu')
-state_dict = ckpt['model_state']
-print(f"Checkpoint has {len(state_dict)} keys")
+brain.model.load_state_dict(ckpt['model_state'], strict=False)
+print(f"Loaded checkpoint")
 
-# Load state dict
-missing, unexpected = model.load_state_dict(state_dict, strict=False)
-print(f"Missing keys: {len(missing)}")
-print(f"Unexpected keys: {len(unexpected)}")
-if missing:
-    print(f"  First 5 missing: {missing[:5]}")
-
-# Move to GPU
-device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-model = model.to(device)
+tok = brain.tokenizer
+model = brain.model
+device = next(model.parameters()).device
 model.eval()
-print(f"Model on {device}")
-
-# Load tokenizer
-try:
-    from transformers import AutoProcessor
-    tok = AutoProcessor.from_pretrained(MODEL_DIR, local_files_only=True)
-    tokenizer = tok.tokenizer if hasattr(tok, 'tokenizer') else tok
-except Exception:
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_DIR, local_files_only=True)
-print("Tokenizer loaded")
 
 def generate(prompt, max_tokens=100, temp=0.7):
-    inputs = tokenizer(prompt, return_tensors='pt').to(device)
+    inputs = tok(prompt, return_tensors='pt').to(device)
     with torch.no_grad():
         out = model.generate(
             **inputs,
@@ -65,7 +43,7 @@ def generate(prompt, max_tokens=100, temp=0.7):
             top_p=0.9,
             repetition_penalty=1.3,
         )
-    return tokenizer.decode(out[0], skip_special_tokens=True)
+    return tok.decode(out[0], skip_special_tokens=True)
 
 # Test 1: Identity
 print("\n" + "="*60)
