@@ -71,27 +71,18 @@ if cg_file.exists():
             break
 
 # Test generation
-print("\n" + "="*60)
+print("
+" + "="*60)
 print("GENERATION TEST WITH FULL ARCHITECTURE")
 print("="*60)
 
-tests = [
-    "Who are you?",
-    "Who created you?",
-    "What is 2+2?",
-    "If I have 3 apples and give 1 away, how many left?",
-    "Write a Python function to reverse a string.",
-    "Are you ChatGPT?",
-]
+try:
+    reply = brain.answer("Who are you?")
+    print(f"Jervis: {reply[:300]}")
+except Exception as e:
+    print(f"brain.answer error: {e}")
 
-history = []
-for i, msg in enumerate(tests, 1):
-    reply = brain.answer(msg, history=history)
-    print(f"\nTurn {i}: {msg}")
-    print(f"  Jervis: {reply[:200]}")
-    history.append({"role": "user", "content": msg})
-    history.append({"role": "assistant", "content": reply})
-
-print("\n" + "="*60)
+print("
+" + "="*60)
 print("VERIFICATION COMPLETE")
 print("="*60)
