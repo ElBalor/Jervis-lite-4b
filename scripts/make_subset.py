@@ -2,7 +2,7 @@ import json, random, os
 from collections import defaultdict, Counter
 
 random.seed(42)
-TARGET = 3300
+TARGET = 1000
 MIN_PER_DOMAIN = 5
 
 # Load all examples grouped by domain
