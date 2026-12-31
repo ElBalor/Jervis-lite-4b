@@ -933,6 +933,12 @@ class HFBrain:
             return False
 
     def answer(self, query, history=None, image=None):
+        # Causal neuron hack: populate C_do before generating so the neuron
+        # "thinks" about the question and decides reply length + content.
+        try:
+            self.record_causal_intervention("question", query[:64])
+        except Exception:
+            pass
         messages = [{"role": "system", "content": getattr(self, "system_prompt", SYSTEM_PROMPT)}]
         for turn in (history or [])[-8:]:
             messages.append({"role": turn["role"], "content": turn["content"]})
@@ -950,7 +956,10 @@ class HFBrain:
                                       pad_token_id=getattr(self.tok, "eos_token_id", None) or getattr(getattr(self.tok, "tokenizer", None), "eos_token_id", None))
         reply = self.tok.decode(out[0][ids["input_ids"].shape[-1]:],
                                 skip_special_tokens=True)
-        return sanitize(reply.strip())
+        # Extract thinking (the causal neuron's reasoning) and return only
+        # the spoken answer. Thinking is used internally to guide quality.
+        thinking, visible = extract_thinking(reply.strip())
+        return sanitize(visible)
 
     def answer_detailed(self, query, history=None):
         """Return (reply, thinking) for one turn.
