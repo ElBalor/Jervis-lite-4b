@@ -86,9 +86,10 @@ if cg_file.exists():
                     pad = torch.zeros(640, w.shape[1], dtype=w.dtype, device=w.device)
                     sd[key] = torch.cat([w, pad], dim=0)
         layer.adapter.load_state_dict(sd, strict=False)
-        # Move adapter to GPU
-        layer.adapter.to(device='cuda:0', dtype=torch.float32)
-        print(f"  Layer {i} loaded OK")
+        # Move adapter to same device as base layer
+        base_dev = next(layer.base.parameters()).device
+        layer.adapter.to(device=base_dev, dtype=torch.float32)
+        print(f"  Layer {i} loaded OK (device={base_dev})")
     print(f"Complex graft loaded: {len(layers)} layers")
 
 # Test generation
