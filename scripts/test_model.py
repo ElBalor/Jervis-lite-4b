@@ -1,24 +1,50 @@
 import sys, os, torch, pathlib
 
-# Add repo to path
 sys.path.insert(0, '/kaggle/working/Jervis-lite-4b')
+
+# Find base model path
+possible_paths = [
+    '/kaggle/input/notebooks/elbalor/jervis-lite-4b-vl',
+    '/kaggle/input/datasets/hylelyaka/jervis-lite',
+    '/kaggle/input/jervis-lite',
+]
+BASE_PATH = None
+for p in possible_paths:
+    pp = pathlib.Path(p)
+    if pp.is_dir() and (pp / 'config.json').exists():
+        BASE_PATH = p
+        print(f"Found base model at: {p}")
+        break
+
+if BASE_PATH is None:
+    print("ERROR: Could not find base model. Checked:")
+    for p in possible_paths:
+        print(f"  {p} -> exists={pathlib.Path(p).is_dir()}")
+    sys.exit(1)
+
 from jervis.brain import build_brain
 
-MODEL_PATH = '/kaggle/working/jervis-cmd-sft'
-BASE_PATH = '/kaggle/input/datasets/hylelyaka/jervis-lite'
-
-print("Loading model...")
 brain, desc = build_brain('hf', BASE_PATH, local_files_only=True, quantize_base=True)
 print(f"Brain: {desc}")
 
-# Load checkpoint if exists
-ckpt_path = pathlib.Path(MODEL_PATH) / 'jervis-lite-4b-checkpoint'
-if ckpt_path.exists():
+# Load checkpoint
+ckpt_candidates = [
+    '/kaggle/working/jervis-cmd-sft/jervis-lite-4b-checkpoint',
+    '/kaggle/input/notebooks/elbalor/jervis-lite-4b-vl/jervis-lite-4b-checkpoint',
+]
+ckpt_path = None
+for c in ckpt_candidates:
+    if pathlib.Path(c).exists():
+        ckpt_path = c
+        print(f"Found checkpoint at: {c}")
+        break
+
+if ckpt_path:
     ckpt = torch.load(ckpt_path, map_location='cpu')
     brain.model.load_state_dict(ckpt['model_state'], strict=False)
     print(f"Loaded checkpoint (loss={ckpt.get('loss', 'N/A')})")
 else:
-    print("WARNING: No checkpoint found, using base model")
+    print("WARNING: No checkpoint found, using base model only")
 
 tok = brain.tokenizer
 model = brain.model
@@ -55,10 +81,8 @@ prompt = "You are Jervis. Explain what 2+2 is."
 resp = generate(prompt, max_tokens=200)
 print(f"Prompt: {prompt}")
 print(f"Response: {resp}")
-# Check for repetition
 words = resp.split()
 if len(words) > 10:
-    # Check if any 5-word phrase repeats
     phrases = [' '.join(words[i:i+5]) for i in range(len(words)-4)]
     from collections import Counter
     c = Counter(phrases)
