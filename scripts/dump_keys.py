@@ -1,4 +1,7 @@
-import sys, os, torch, pathlib, json, subprocess
+import sys, os, subprocess
+subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'mirror-dimension', 'qsa-attention', 'necrograft', 'elbalor-neuron', 'phantom-gate'], check=False)
+subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'bitsandbytes>=0.46.1'], check=False)
+import torch, pathlib, json
 
 # Install bitsandbytes
 try:
