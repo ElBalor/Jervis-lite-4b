@@ -31,6 +31,7 @@ if born_file.exists():
     with torch.no_grad():
         head.alpha.copy_(meta['alpha'])
     model.lm_head = head
+    model.lm_head.to(device='cuda:0')
     print("Born head loaded")
 
 # Load complex graft
@@ -85,6 +86,8 @@ if cg_file.exists():
                     pad = torch.zeros(640, w.shape[1], dtype=w.dtype, device=w.device)
                     sd[key] = torch.cat([w, pad], dim=0)
         layer.adapter.load_state_dict(sd, strict=False)
+        # Move adapter to GPU
+        layer.adapter.to(device='cuda:0', dtype=torch.float32)
         print(f"  Layer {i} loaded OK")
     print(f"Complex graft loaded: {len(layers)} layers")
 
