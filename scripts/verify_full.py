@@ -30,16 +30,26 @@ if phantom_file.exists():
 archd_file = pathlib.Path(MODEL_DIR) / 'archd_branch.pt'
 if archd_file.exists():
     meta = torch.load(archd_file, map_location='cpu')
-    # Check format
+    print(f"  archd_branch.pt keys: {list(meta.keys())}")
     if 'state' in meta:
-        for k, v in meta['state'][0].items():
-            if 'weight' in k:
-                nonzero = (v != 0).sum().item()
-                total = v.numel()
-                print(f"  archd branch0 {k}: {nonzero}/{total} non-zero ({100*nonzero/total:.1f}%)")
-                break
-    elif isinstance(meta, dict) and 'state' in meta:
-        print(f"  archd keys: {list(meta.keys())}")
+        print(f"  archd state type: {type(meta['state'])}")
+        if isinstance(meta['state'], list):
+            print(f"  archd state list len: {len(meta['state'])}")
+            for k, v in meta['state'][0].items():
+                if 'weight' in k:
+                    nonzero = (v != 0).sum().item()
+                    total = v.numel()
+                    print(f"  archd branch0 {k}: {nonzero}/{total} non-zero ({100*nonzero/total:.1f}%)")
+                    break
+        elif isinstance(meta['state'], dict):
+            for k in list(meta['state'].keys())[:3]:
+                print(f"  archd state key: {k}")
+    # Check born_head alpha
+    born_file = pathlib.Path(MODEL_DIR) / 'born_head.pt'
+    if born_file.exists():
+        bmeta = torch.load(born_file, map_location='cpu')
+        alpha = bmeta['alpha']
+        print(f"  born_head alpha: {alpha.item():.6f} (init was 0.05, trained if different)")
 
 # Check born_head
 born_file = pathlib.Path(MODEL_DIR) / 'born_head.pt'
