@@ -19,6 +19,13 @@ print(f"Checkpoint exists: {CKPT_PATH.exists()}")
 
 from jervis.brain import build_brain
 
+import json as _json
+# Create minimal preprocessor_config.json if missing
+_pp = pathlib.Path(MODEL_DIR) / 'preprocessor_config.json'
+if not _pp.exists():
+    _pp.write_text(_json.dumps({'image_processor_type': 'Qwen2VLImageProcessor', 'size': {'shortest_edge': 56, 'longest_edge': 28*28*1280}}))
+    print('Created preprocessor_config.json')
+
 brain, desc = build_brain('hf', MODEL_DIR, local_files_only=True, quantize_base=True)
 print(f"Brain: {desc}")
 
