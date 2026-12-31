@@ -12,14 +12,14 @@ from jervis.brain import build_brain
 
 CKPT_PATH = '/kaggle/input/notebooks/elbalor/jervis-lite-4b-vl/jervis-cmd-sft/jervis-lite-4b-checkpoint'
 
-print("Loading base model from HuggingFace...")
+print("Loading base model + attaching grafts via build_brain...")
 brain, desc = build_brain('hf', 'Qwen/Qwen3-VL-4B-Instruct', local_files_only=False, quantize_base=True)
 print(f"Brain: {desc}")
 
-# Load checkpoint grafts (strict=False to handle any mismatches)
+# Load checkpoint (has both base quantized weights + full-precision grafts)
 ckpt = torch.load(CKPT_PATH, map_location='cpu')
 missing, unexpected = brain.model.load_state_dict(ckpt['model_state'], strict=False)
-print(f"Loaded checkpoint: {len(ckpt['model_state'])} keys, missing={len(missing)}, unexpected={len(unexpected)}")
+print(f"Checkpoint loaded: {len(ckpt['model_state'])} keys, missing={len(missing)}, unexpected={len(unexpected)}")
 
 tok = brain.tokenizer
 model = brain.model
