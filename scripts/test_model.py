@@ -21,7 +21,7 @@ ckpt = torch.load(CKPT_PATH, map_location='cpu')
 missing, unexpected = brain.model.load_state_dict(ckpt['model_state'], strict=False)
 print(f"Checkpoint loaded: {len(ckpt['model_state'])} keys, missing={len(missing)}, unexpected={len(unexpected)}")
 
-tok = brain.tokenizer
+tok = brain.tok
 model = brain.model
 device = next(model.parameters()).device
 model.eval()
