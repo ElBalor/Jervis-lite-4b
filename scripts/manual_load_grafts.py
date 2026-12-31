@@ -71,6 +71,7 @@ if cg_file.exists():
         base = _blocks_list[idx]
         layer = ComplexGraftLayer(base, hs, meta['n_heads'], 8,
                                   memory_window=meta.get('memory_window', 1024))
+        print(f"DEBUG adapter k_proj: {layer.adapter.gqa.k_proj.weight.shape}, n_kv_heads={layer.adapter.gqa.n_kv_heads}")
         _blocks_list[idx] = layer
         layers.append(layer)
     print(f"Manually created {len(layers)} adapters with n_kv_heads=8")
