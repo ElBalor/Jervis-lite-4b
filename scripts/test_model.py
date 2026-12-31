@@ -18,12 +18,20 @@ for p in possible_paths:
         break
 
 if BASE_PATH is None:
-    print("ERROR: Could not find base model. Checked:")
-    for p in possible_paths:
-        pp = pathlib.Path(p)
-        print(f"  {p} -> exists={pp.is_dir()}")
-        if pp.is_dir():
-            print(f"    contents: {list(pp.iterdir())[:10]}")
+    # Check jervis-cmd-sft for model files
+    cands = ['/kaggle/input/notebooks/elbalor/jervis-lite-4b-vl/jervis-cmd-sft']
+    for c in cands:
+        cp = pathlib.Path(c)
+        if cp.is_dir():
+            print(f"Found jervis-cmd-sft at: {c}")
+            print(f"  contents: {[p.name for p in cp.iterdir()][:20]}")
+            # Look for config.json or model files
+            for p in cp.rglob('config.json'):
+                print(f"  config.json at: {p}")
+            for p in cp.rglob('*.safetensors'):
+                print(f"  safetensors at: {p}")
+            for p in cp.rglob('*.pt'):
+                print(f"  .pt at: {p}")
     sys.exit(1)
 
 from jervis.brain import build_brain
