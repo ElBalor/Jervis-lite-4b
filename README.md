@@ -360,7 +360,30 @@ chunking, health/chat/thinking over real HTTP.
 | Phantom Gate | 4 branches, 291840/291840 non-zero | 100% trained |
 | ArchD | 4 branches, 6553600/6553600 non-zero | 100% trained |
 
-### Repeating Fix (Causal Neuron Hack)
+### Repeating Fix (Causal Neuron Hack + Generation Penalty)
+
+**Problem:** Model occasionally repeated phrases on long-form knowledge/honesty questions.
+
+**Fix 1 — Causal Neuron Hack:** Before every generation, record_causal_intervention() populates the
+Elbalor neuron's C_do (rung 2 interventional memory) with the question's activations.
+The neuron "thinks" about the question before answering. Thinking tags (<think>...</think>)
+are extracted from the generation and used internally to guide quality. Only the spoken
+answer is returned.
+
+**Fix 2 — Generation Penalty:** Added repetition_penalty=1.3 and no_repeat_ngram_size=3
+to all model.generate() calls. This prevents the model from repeating 3-grams and
+penalizes repeated tokens, eliminating the "rather rather rather" and "unit that unit that"
+loops seen in earlier tests.
+
+**Code change in jervis/brain.py:**
+```python
+out = self.model.generate(**ids, max_new_tokens=self.max_new_tokens,
+                          do_sample=True, temperature=0.7,
+                          top_p=0.9,
+                          repetition_penalty=1.3,
+                          no_repeat_ngram_size=3,
+                          pad_token_id=...)
+```
 
 **Problem:** Model occasionally repeated phrases on long-form knowledge/honesty questions.
 
