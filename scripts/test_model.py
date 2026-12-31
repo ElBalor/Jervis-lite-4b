@@ -1,43 +1,45 @@
-import subprocess, sys
+import sys, os, torch, pathlib, json, subprocess
+
+sys.path.insert(0, '/kaggle/working/Jervis-lite-4b')
+
 # Install bitsandbytes if needed
 try:
     import bitsandbytes
-    print(f"bitsandbytes {bitsandbytes.__version__} already installed")
 except ImportError:
-    print("Installing bitsandbytes...")
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", "bitsandbytes>=0.46.1"], check=True)
-    print("Installed")
 
-import torch, pathlib, json, os
-sys.path.insert(0, '/kaggle/working/Jervis-lite-4b')
+CKPT_PATH = '/kaggle/input/notebooks/elbalor/jervis-lite-4b-vl/jervis-cmd-sft/jervis-lite-4b-checkpoint'
 
-import shutil
-SRC_DIR = '/kaggle/input/notebooks/elbalor/jervis-lite-4b-vl/jervis-cmd-sft'
-MODEL_DIR = '/kaggle/working/jervis-cmd-sft-copy'
-if not pathlib.Path(MODEL_DIR).exists():
-    shutil.copytree(SRC_DIR, MODEL_DIR)
-    print(f'Copied model to {MODEL_DIR}')
-CKPT_PATH = pathlib.Path(MODEL_DIR) / 'jervis-lite-4b-checkpoint'
-
-print(f"Model dir: {MODEL_DIR}")
-print(f"Checkpoint exists: {CKPT_PATH.exists()}")
+print(f"Checkpoint: {CKPT_PATH}")
+print(f"Exists: {pathlib.Path(CKPT_PATH).exists()}")
 
 from jervis.brain import build_brain
 
-import json as _json
-# Create minimal preprocessor_config.json if missing
-_pp = pathlib.Path(MODEL_DIR) / 'preprocessor_config.json'
-if not _pp.exists():
-    _pp.write_text(_json.dumps({'image_processor_type': 'Qwen2VLImageProcessor', 'size': {'shortest_edge': 56, 'longest_edge': 28*28*1280}}))
-    print('Created preprocessor_config.json')
+# Try local base model first, then HuggingFace
+base_paths = [
+    '/kaggle/input/datasets/hylelyaka/jervis-lite',
+    '/kaggle/input/jervis-lite',
+    'Qwen/Qwen3-VL-4B-Instruct',  # HuggingFace (needs internet)
+]
 
-brain, desc = build_brain('hf', MODEL_DIR, local_files_only=True, quantize_base=True)
-print(f"Brain: {desc}")
+brain = None
+for bp in base_paths:
+    try:
+        print(f"Trying base model: {bp}")
+        brain, desc = build_brain('hf', bp, local_files_only=False, quantize_base=True)
+        print(f"Success: {desc}")
+        break
+    except Exception as e:
+        print(f"  Failed: {str(e)[:100]}")
 
-# Load checkpoint grafts (strict=False to handle graft weights)
+if brain is None:
+    print("ERROR: Could not load base model from any source")
+    sys.exit(1)
+
+# Load checkpoint grafts
 ckpt = torch.load(CKPT_PATH, map_location='cpu')
 brain.model.load_state_dict(ckpt['model_state'], strict=False)
-print(f"Loaded checkpoint")
+print(f"Loaded checkpoint grafts")
 
 tok = brain.tokenizer
 model = brain.model
