@@ -24,19 +24,18 @@ tok = brain.tok
 ckpt = torch.load(CKPT_PATH, map_location='cpu')
 state = ckpt['model_state']
 
-# Create output dir
+# Create output dir by copying original folder (has all .pt files + base model)
 if pathlib.Path(OUT_DIR).exists():
     shutil.rmtree(OUT_DIR)
-pathlib.Path(OUT_DIR).mkdir(parents=True)
+shutil.copytree(ORIG_DIR, OUT_DIR)
+print("Copied original model folder (base + all .pt files)")
 
-# 1. Save base model + tokenizer
-print("\nSaving base model...")
-model.save_pretrained(OUT_DIR, safe_serialization=True)
+# Overwrite tokenizer/config
 tok.save_pretrained(OUT_DIR)
 model.config.save_pretrained(OUT_DIR)
-print("Base model saved")
+print("Tokenizer + config updated")
 
-# 2. Extract trained Born head from checkpoint
+# 1. Extract trained Born head from checkpoint -> overwrite born_head.pt
 print("Extracting trained Born head...")
 born_meta = {
     "down": {"weight": state['lm_head.down.weight']},
@@ -44,9 +43,9 @@ born_meta = {
     "alpha": state['lm_head.alpha'],
 }
 torch.save(born_meta, pathlib.Path(OUT_DIR) / 'born_head.pt')
-print("  born_head.pt saved (TRAINED)")
+print("  born_head.pt overwritten (TRAINED)")
 
-# 3. Extract trained QSA complex graft from checkpoint
+# 2. Extract trained QSA complex graft from checkpoint -> overwrite complex_graft.pt
 print("Extracting trained QSA complex graft...")
 adapter_layers = []
 for k in state.keys():
@@ -67,7 +66,6 @@ for layer_idx in adapter_layers:
     for k, v in state.items():
         if k.startswith(prefix):
             rel_key = k[len(prefix):]
-            # Pad k_proj/v_proj if needed
             if rel_key in ('gqa.k_proj.weight', 'gqa.v_proj.weight') and v.shape[0] == 640:
                 pad = torch.zeros(640, v.shape[1], dtype=v.dtype, device=v.device)
                 v = torch.cat([v, pad], dim=0)
@@ -83,32 +81,13 @@ complex_meta = {
     "state": layer_states,
 }
 torch.save(complex_meta, pathlib.Path(OUT_DIR) / 'complex_graft.pt')
-print(f"  complex_graft.pt saved (TRAINED, {len(adapter_layers)} layers)")
+print(f"  complex_graft.pt overwritten (TRAINED, {len(adapter_layers)} layers)")
 
-# 4. Copy phantom_gate.pt and archd_branch.pt from original (trained or untrained)
-for fname in ['phantom_gate.pt', 'archd_branch.pt']:
-    src = pathlib.Path(ORIG_DIR) / fname
-    dst = pathlib.Path(OUT_DIR) / fname
-    if src.exists():
-        shutil.copy2(src, dst)
-        print(f"  {fname} copied from original ({src.stat().st_size / (1024*1024):.1f} MB)")
-    else:
-        print(f"  WARNING: {fname} not found in original")
+# phantom_gate.pt and archd_branch.pt already copied from original
+print("  phantom_gate.pt: from original (trained if existed during training)")
+print("  archd_branch.pt: from original (trained if existed during training)")
 
-# 5. Copy sensory.pt if exists
-for fname in ['sensory.pt']:
-    src = pathlib.Path(ORIG_DIR) / fname
-    dst = pathlib.Path(OUT_DIR) / fname
-    if src.exists():
-        shutil.copy2(src, dst)
-        print(f"  {fname} copied")
-
-# 6. preprocessor_config
-pp = pathlib.Path(OUT_DIR) / 'preprocessor_config.json'
-if not pp.exists():
-    pp.write_text(json.dumps({'image_processor_type': 'Qwen2VLImageProcessor', 'size': {'shortest_edge': 56, 'longest_edge': 28*28*1280}}))
-
-# 7. identity
+# identity
 identity = {
     "name": "Jervis-lite 4B",
     "version": "4B",
@@ -122,7 +101,7 @@ identity = {
 }
 (pathlib.Path(OUT_DIR) / 'jervis_identity.json').write_text(json.dumps(identity, indent=2))
 
-# 8. README
+# README
 readme = """# Jervis-lite 4B
 
 Flagship model of S.T.A.R.L.A.B xAI. Created by Heylel Yaka (Elbàlor, The Digital Necromancer).
@@ -141,15 +120,17 @@ reply = brain.answer("Hello Jervis")
 """
 (pathlib.Path(OUT_DIR) / 'README.md').write_text(readme)
 
-# 9. List files
+# List files
 print("\n" + "="*60)
 print("SAVED FILES:")
 print("="*60)
 for f in sorted(pathlib.Path(OUT_DIR).iterdir()):
-    size = f.stat().st_size / (1024*1024)
-    print(f"  {f.name}: {size:.1f} MB")
+    if f.is_file():
+        size = f.stat().st_size / (1024*1024)
+        print(f"  {f.name}: {size:.1f} MB")
 
 print("\n" + "="*60)
-print("COMPLETE — Born head + QSA + Elbàlor neuron: TRAINED")
-print("Phantom Gate + ArchD: from original (may be trained or untrained)")
+print("COMPLETE")
+print("Born head + QSA + Elbàlor neuron: TRAINED (from checkpoint)")
+print("Phantom Gate + ArchD: from original (trained if existed during training)")
 print("="*60)
