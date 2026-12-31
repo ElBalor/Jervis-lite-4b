@@ -39,7 +39,8 @@ cfg = model.config
 text_cfg = getattr(cfg, 'text_config', cfg)
 hs = getattr(text_cfg, 'hidden_size', 2560)
 n_heads = getattr(text_cfg, 'num_attention_heads', 32)
-n_kv_heads = getattr(text_cfg, 'num_key_value_heads', 8)
+# n_kv_heads from checkpoint: k_proj shape [640, 2560], head_dim=80, so 640/80=8
+n_kv_heads = 8
 
 adapter_layers = []
 for k in state.keys():
