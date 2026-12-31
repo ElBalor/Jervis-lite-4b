@@ -10,16 +10,15 @@ from jervis.brain import build_brain
 
 print("Loading model with ALL grafts...")
 brain, desc = build_brain('hf', MODEL_DIR, local_files_only=True, quantize_base=True)
-print(f"Brain: {desc}")
-print(f"Phantom branches: {len(getattr(brain, 'phantom_branches', []))}")
-print(f"ArchD branches: {len(getattr(brain, 'archd_branches', []))}")
+print("Brain:", desc)
+print("Phantom branches:", len(getattr(brain, 'phantom_branches', [])))
+print("ArchD branches:", len(getattr(brain, 'archd_branches', [])))
 
-# Check if phantom/archd weights are trained (non-zero)
 print("\n=== Checking if grafts are trained ===")
+
 phantom_file = pathlib.Path(MODEL_DIR) / 'phantom_gate.pt'
 if phantom_file.exists():
     meta = torch.load(phantom_file, map_location='cpu')
-    # Check if weights are non-zero
     for k, v in meta['state']['branch0'].items():
         if 'weight' in k:
             nonzero = (v != 0).sum().item()
@@ -31,38 +30,24 @@ archd_file = pathlib.Path(MODEL_DIR) / 'archd_branch.pt'
 if archd_file.exists():
     meta = torch.load(archd_file, map_location='cpu')
     print(f"  archd_branch.pt keys: {list(meta.keys())}")
-    if 'state' in meta:
-        print(f"  archd state type: {type(meta['state'])}")
-        if isinstance(meta['state'], list):
-            print(f"  archd state list len: {len(meta['state'])}")
-            for k, v in meta['state'][0].items():
-                if 'weight' in k:
-                    nonzero = (v != 0).sum().item()
-                    total = v.numel()
-                    print(f"  archd branch0 {k}: {nonzero}/{total} non-zero ({100*nonzero/total:.1f}%)")
+    if 'state' in meta and isinstance(meta['state'], dict):
+        for k in list(meta['state'].keys())[:1]:
+            for kk, vv in meta['state'][k].items():
+                if 'weight' in kk:
+                    nonzero = (vv != 0).sum().item()
+                    total = vv.numel()
+                    print(f"  archd {k} {kk}: {nonzero}/{total} non-zero ({100*nonzero/total:.1f}%)")
                     break
-        elif isinstance(meta['state'], dict):
-            for k in list(meta['state'].keys())[:3]:
-                print(f"  archd state key: {k}")
-    # Check born_head alpha
-    born_file = pathlib.Path(MODEL_DIR) / 'born_head.pt'
-    if born_file.exists():
-        bmeta = torch.load(born_file, map_location='cpu')
-        alpha = bmeta['alpha']
-        print(f"  born_head alpha: {alpha.item():.6f} (init was 0.05, trained if different)")
 
-# Check born_head
 born_file = pathlib.Path(MODEL_DIR) / 'born_head.pt'
 if born_file.exists():
     meta = torch.load(born_file, map_location='cpu')
     alpha = meta['alpha']
-    print(f"  born_head alpha: {alpha.item():.6f} (trained if != 0.05)")
+    print(f"  born_head alpha: {alpha.item():.6f} (init was 0.05)")
 
-# Check complex_graft
 cg_file = pathlib.Path(MODEL_DIR) / 'complex_graft.pt'
 if cg_file.exists():
     meta = torch.load(cg_file, map_location='cpu')
-    # Check if neuron weights are non-zero
     for k, v in meta['state']['layer0'].items():
         if 'neuron.core.C_real' in k:
             nonzero = (v != 0).sum().item()
@@ -70,19 +55,16 @@ if cg_file.exists():
             print(f"  neuron C_real: {nonzero}/{total} non-zero ({100*nonzero/total:.1f}%)")
             break
 
-# Test generation
-print("
-" + "="*60)
+print("\n" + "="*60)
 print("GENERATION TEST WITH FULL ARCHITECTURE")
 print("="*60)
 
 try:
     reply = brain.answer("Who are you?")
-    print(f"Jervis: {reply[:300]}")
+    print("Jervis:", reply[:300])
 except Exception as e:
-    print(f"brain.answer error: {e}")
+    print("brain.answer error:", e)
 
-print("
-" + "="*60)
+print("\n" + "="*60)
 print("VERIFICATION COMPLETE")
 print("="*60)
