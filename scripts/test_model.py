@@ -26,18 +26,9 @@ except Exception as e:
     tok = AutoTokenizer.from_pretrained(MODEL_DIR, local_files_only=True)
     print("Loaded AutoTokenizer")
 
-# Load model with quantization
-from transformers import BitsAndBytesConfig
-bnb_config = BitsAndBytesConfig(
-    load_in_4bit=True,
-    bnb_4bit_compute_dtype=torch.bfloat16,
-    bnb_4bit_use_double_quant=True,
-    bnb_4bit_quant_type="nf4",
-)
-
+# Load model (already quantized in config)
 model = AutoModelForImageTextToText.from_pretrained(
     MODEL_DIR,
-    quantization_config=bnb_config,
     device_map="auto",
     local_files_only=True,
 )
