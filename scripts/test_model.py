@@ -2,57 +2,24 @@ import sys, os, torch, pathlib
 
 sys.path.insert(0, '/kaggle/working/Jervis-lite-4b')
 
-# Find base model path
-possible_paths = [
-    '/kaggle/input/notebooks/elbalor/jervis-lite-4b-vl/Jervis-lite-4b',
-    '/kaggle/input/notebooks/elbalor/jervis-lite-4b-vl',
-    '/kaggle/input/datasets/hylelyaka/jervis-lite',
-    '/kaggle/input/jervis-lite',
-]
-BASE_PATH = None
-for p in possible_paths:
-    pp = pathlib.Path(p)
-    if pp.is_dir() and (pp / 'config.json').exists():
-        BASE_PATH = p
-        print(f"Found base model at: {p}")
-        break
+# The model folder (has config.json)
+MODEL_DIR = '/kaggle/input/notebooks/elbalor/jervis-lite-4b-vl/jervis-cmd-sft'
+BASE_PATH = MODEL_DIR
 
-if BASE_PATH is None:
-    # Check jervis-cmd-sft for model files
-    cands = ['/kaggle/input/notebooks/elbalor/jervis-lite-4b-vl/jervis-cmd-sft']
-    for c in cands:
-        cp = pathlib.Path(c)
-        if cp.is_dir():
-            print(f"Found jervis-cmd-sft at: {c}")
-            print(f"  contents: {[p.name for p in cp.iterdir()][:20]}")
-            # Look for config.json or model files
-            for p in cp.rglob('config.json'):
-                print(f"  config.json at: {p}")
-            for p in cp.rglob('*.safetensors'):
-                print(f"  safetensors at: {p}")
-            for p in cp.rglob('*.pt'):
-                print(f"  .pt at: {p}")
-    sys.exit(1)
+# Checkpoint is inside the model folder
+CKPT_PATH = pathlib.Path(MODEL_DIR) / 'jervis-lite-4b-checkpoint'
+
+print(f"Model dir: {MODEL_DIR}")
+print(f"Config exists: {pathlib.Path(MODEL_DIR, 'config.json').exists()}")
+print(f"Checkpoint exists: {CKPT_PATH.exists()}")
 
 from jervis.brain import build_brain
 
 brain, desc = build_brain('hf', BASE_PATH, local_files_only=True, quantize_base=True)
 print(f"Brain: {desc}")
 
-# Load checkpoint
-ckpt_candidates = [
-    '/kaggle/working/jervis-cmd-sft/jervis-lite-4b-checkpoint',
-    '/kaggle/input/notebooks/elbalor/jervis-lite-4b-vl/jervis-cmd-sft/jervis-lite-4b-checkpoint',
-]
-ckpt_path = None
-for c in ckpt_candidates:
-    if pathlib.Path(c).exists():
-        ckpt_path = c
-        print(f"Found checkpoint at: {c}")
-        break
-
-if ckpt_path:
-    ckpt = torch.load(ckpt_path, map_location='cpu')
+if CKPT_PATH.exists():
+    ckpt = torch.load(CKPT_PATH, map_location='cpu')
     brain.model.load_state_dict(ckpt['model_state'], strict=False)
     print(f"Loaded checkpoint (loss={ckpt.get('loss', 'N/A')})")
 else:
