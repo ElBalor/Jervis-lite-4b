@@ -11,7 +11,12 @@ except ImportError:
 import torch, pathlib, json, os
 sys.path.insert(0, '/kaggle/working/Jervis-lite-4b')
 
-MODEL_DIR = '/kaggle/input/notebooks/elbalor/jervis-lite-4b-vl/jervis-cmd-sft'
+import shutil
+SRC_DIR = '/kaggle/input/notebooks/elbalor/jervis-lite-4b-vl/jervis-cmd-sft'
+MODEL_DIR = '/kaggle/working/jervis-cmd-sft-copy'
+if not pathlib.Path(MODEL_DIR).exists():
+    shutil.copytree(SRC_DIR, MODEL_DIR)
+    print(f'Copied model to {MODEL_DIR}')
 CKPT_PATH = pathlib.Path(MODEL_DIR) / 'jervis-lite-4b-checkpoint'
 
 print(f"Model dir: {MODEL_DIR}")
