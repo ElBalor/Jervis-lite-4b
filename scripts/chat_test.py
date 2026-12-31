@@ -15,7 +15,6 @@ print("\n" + "="*60)
 print("MULTI-TURN CHAT TEST")
 print("="*60)
 
-messages = []
 turns = [
     "Hello Jervis, who are you?",
     "What can you help me with?",
