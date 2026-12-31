@@ -4,7 +4,7 @@ subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'mirror-dimension'
 
 sys.path.insert(0, '/kaggle/working/Jervis-lite-4b')
 
-MODEL_DIR = '/kaggle/working/jervis-lite-4b-full'
+MODEL_DIR = '/kaggle/working/jervis-lite-4b-final'
 
 from jervis.brain import build_brain
 
