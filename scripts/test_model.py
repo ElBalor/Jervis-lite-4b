@@ -27,10 +27,19 @@ except Exception as e:
     print("Loaded AutoTokenizer")
 
 # Load model (already quantized in config)
+import json as _json
+_cfg = _json.loads(pathlib.Path(MODEL_DIR, 'config.json').read_text())
+_cfg.pop('quantization_config', None)
+from transformers import AutoConfig
+config = AutoConfig.from_pretrained(MODEL_DIR, local_files_only=True)
+config.quantization_config = None
+
 model = AutoModelForImageTextToText.from_pretrained(
     MODEL_DIR,
+    config=config,
     device_map="auto",
     local_files_only=True,
+    torch_dtype=torch.bfloat16,
 )
 print("Model loaded")
 
