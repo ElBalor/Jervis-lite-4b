@@ -40,6 +40,22 @@ if cg_file.exists():
     meta = torch.load(cg_file, map_location='cpu')
     hs = getattr(model.config, 'hidden_size', None) or getattr(getattr(model.config, 'text_config', None), 'hidden_size', None)
     print(f"n_heads={meta['n_heads']}, n_kv_heads={meta['n_kv_heads']}, count={meta['count']}")
+    import torch.nn as _nn
+    _found = []
+    def _rec(m):
+        if isinstance(m, _nn.ModuleList) and len(m) > 0:
+            first = m[0]
+            if (hasattr(first, 'self_attn') or hasattr(first, 'attention') or hasattr(first, 'mlp')):
+                _found.append(m)
+        for c in m.children():
+            _rec(c)
+    _rec(model)
+    _layers = max(_found, key=lambda x: len(x)) if _found else None
+    print(f"Found {len(_layers)} decoder layers")
+
+    import qsa.complex_gqa as _cq
+    _cq._blocks = lambda m: _layers
+
     layers = apply_complex_graft(
         model, d_model=hs, n_heads=meta['n_heads'], n_kv_heads=meta['n_kv_heads'],
         num_upper_layers=meta['count'], memory_window=meta.get('memory_window', 1024))
