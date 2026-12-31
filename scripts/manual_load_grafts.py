@@ -56,9 +56,24 @@ if cg_file.exists():
     import qsa.complex_gqa as _cq
     _cq._blocks = lambda m: _layers
 
-    layers = apply_complex_graft(
-        model, d_model=hs, n_heads=meta['n_heads'], n_kv_heads=meta['n_kv_heads'],
-        num_upper_layers=meta['count'], memory_window=meta.get('memory_window', 1024))
+    print(f"DEBUG: n_heads={meta['n_heads']}, n_kv_heads={meta['n_kv_heads']}")
+    print(f"DEBUG: config num_attention_heads={getattr(model.config, 'num_attention_heads', 'N/A')}")
+    text_cfg = getattr(model.config, 'text_config', model.config)
+    print(f"DEBUG: text_config num_attention_heads={getattr(text_cfg, 'num_attention_heads', 'N/A')}")
+    print(f"DEBUG: text_config num_key_value_heads={getattr(text_cfg, 'num_key_value_heads', 'N/A')}")
+
+    # Manually create adapters with n_kv_heads=8
+    from qsa.complex_gqa import ComplexGraftLayer
+    _blocks_list = _layers
+    chosen = range(max(0, len(_blocks_list) - meta['count']), len(_blocks_list))
+    layers = []
+    for idx in chosen:
+        base = _blocks_list[idx]
+        layer = ComplexGraftLayer(base, hs, meta['n_heads'], 8,
+                                  memory_window=meta.get('memory_window', 1024))
+        _blocks_list[idx] = layer
+        layers.append(layer)
+    print(f"Manually created {len(layers)} adapters with n_kv_heads=8")
     for i, layer in enumerate(layers):
         layer.adapter.load_state_dict(meta['state'][f'layer{i}'])
     print(f"Complex graft loaded: {len(layers)} layers")
