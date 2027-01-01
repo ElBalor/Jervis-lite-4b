@@ -472,7 +472,7 @@ class HFBrain:
     name = "hf"
 
     def __init__(self, model_path=BACKBONE_ID, adapter=None, device=None,
-                 max_new_tokens=160, local_files_only=False,
+                 max_new_tokens=2048, local_files_only=False,
                  quantize_base=False, offload_grafts=False):
         self._offload_grafts = offload_grafts
         import torch
@@ -641,7 +641,7 @@ class HFBrain:
                 self.model, d_model=_hs,
                 n_heads=meta["n_heads"], n_kv_heads=meta["n_kv_heads"],
                 num_upper_layers=meta["count"],
-                memory_window=meta.get("memory_window", 1024))
+                memory_window=meta.get("memory_window", 4096))
             for i, layer in enumerate(layers):
                 layer.adapter.load_state_dict(meta["state"][f"layer{i}"])
 
@@ -932,7 +932,7 @@ class HFBrain:
 
     def answer(self, query, history=None, image=None):
         messages = [{"role": "system", "content": getattr(self, "system_prompt", SYSTEM_PROMPT)}]
-        for turn in (history or [])[-8:]:
+        for turn in (history or [])[-20:]:
             messages.append({"role": turn["role"], "content": turn["content"]})
         messages.append({"role": "user", "content": query})
         text = self.tok.apply_chat_template(messages, tokenize=False,
@@ -961,7 +961,7 @@ class HFBrain:
         it and the voice never speaks it.
         """
         messages = [{"role": "system", "content": getattr(self, "system_prompt", SYSTEM_PROMPT)}]
-        for turn in (history or [])[-8:]:
+        for turn in (history or [])[-20:]:
             messages.append({"role": turn["role"], "content": turn["content"]})
         messages.append({"role": "user", "content": query})
         text = self.tok.apply_chat_template(messages, tokenize=False,

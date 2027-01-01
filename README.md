@@ -427,6 +427,14 @@ def answer(self, query, history=None, image=None):
     return sanitize(visible)
 ```
 
+### Context Window & Generation
+
+- **Max context window:** 64,000 tokens (Hermes-compatible, Qwen3-VL-4B native ~1M)
+- **Max new tokens per reply:** 2048
+- **Eternal KV memory_window:** 4096 (entries read per forward)
+- **Eternal KV storage:** 65,536 entries per layer (persistent)
+- **Conversation history:** Last 20 turns in prompt
+
 ### Complete Model Folder
 
 The full deployable folder is at /kaggle/working/jervis-lite-4b-final/ containing:

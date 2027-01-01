@@ -79,7 +79,7 @@ complex_meta = {
     "n_heads": 32,
     "n_kv_heads": 8,
     "count": len(adapter_layers),
-    "memory_window": 1024,
+    "memory_window": 4096,
     "state": layer_states,
 }
 torch.save(complex_meta, pathlib.Path(OUT_DIR) / 'complex_graft.pt')
