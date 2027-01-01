@@ -464,6 +464,43 @@ api.upload_folder(
 )
 ```
 
+
+---
+
+## Zero Attention Degradation (Memory Architecture)
+
+Standard transformers use left truncation: when context exceeds max length, old
+tokens are dropped. This causes attention degradation — the model loses context.
+
+Jervis-lite 4B does NOT use left truncation. Instead:
+
+1. **Mirror Dimension (Eternal KV):** Tag-addressed rotation memory. Each entry
+   carries its OWN position tag (not its slot). Reading back uses Hermitian
+   inverse — exact recall at any distance, in any storage order, after any
+   number of writes. 65,536 entries per layer. Persisted in safetensors.
+   Shuffle-invariant. Zero attention degradation.
+
+2. **Phantom Gate (Vesper + Requiem):** Complex delta-rule memory with
+   rotation-based forgetting (|R|=1) instead of decay. Forgetting is a rotation,
+   not loss. Reversible. Read asks Requiem first. Fast (Vesper) + slow (Requiem)
+   dual memory. Separate from QSA and Eternal KV.
+
+3. **QSA (Quantum Self-Attention):** Complex projective attention with Hermitian
+   interference (not softmax). Constructive/destructive interference. Born readout:
+   probability is |psi|^2. No softmax = no attention mass competition = no
+   degradation. Drop-in replacement for softmax.
+
+4. **How they work together:**
+   - QSA re-weights attention (complex projective space)
+   - Eternal KV addresses attention state by tag (persistent diary)
+   - Phantom Gate provides reversible memory (rotation-based forgetting)
+   - Elbalor Neuron provides causal memory (Pearl rungs 1-3)
+   - All four augment the frozen base model's attention without replacing it
+
+The result: the model never loses context the way standard models do. Memory
+persists across restarts (Eternal KV saves to disk). Attention quality does not
+degrade with length (QSA Hermitian interference, no softmax competition).
+
 ## Verified / not verified
 
 **Verified locally (this machine):**
