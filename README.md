@@ -514,6 +514,55 @@ The result: the model never loses context the way standard models do. Memory
 persists across restarts (Eternal KV saves to disk). Attention quality does not
 degrade with length (QSA Hermitian interference, no softmax competition).
 
+
+---
+
+## Agentic Capabilities
+
+Jervis-lite 4B is not just a chatbot — it is an **agent**. It can plan, reason,
+use tools, execute tasks, and report results. The agentic layer is provided by
+`jervis/agent.py` (JervisAgent), which handles:
+
+- **Routing**: classifies each turn (tool, think, plan, do_test, counterfactual,
+  rollback, memory_lookup, snn_check)
+- **Tool execution**: calls registered tools (calc, time, eyes, remember, recall,
+  write_file, read_file, web_search, web_open) and feeds results back
+- **Multi-step planning**: breaks tasks into steps, executes each, reports
+- **Causal testing**: runs do-tests, counterfactuals, rollbacks on the causal
+  memory (Elbàlor Neuron)
+- **Memory lookup**: queries the Eternal KV diary and causal memory
+- **SNN check**: reads the sensory encoder's state
+
+The system prompt instructs Jervis to:
+- Plan before acting, break tasks into steps, execute, report
+- Use tools when given, don't just describe what you'd do
+- Retry on failure, debug, adapt
+- Act like an agent, not a passive assistant
+
+Training data includes `tool_epistemics` (81 examples) plus `state_machine`,
+`counterfactual_state`, `context_titration`, and `routing` domains — so the model
+was trained on tool usage, state tracking, and routing decisions.
+
+### End-to-End Workflow
+
+1. User sends a task to Jervis (via chat, Telegram, Discord, etc.)
+2. JervisAgent routes the turn (tool/think/plan/etc.)
+3. If tool needed: calls tool, gets result, feeds back to Jervis
+4. Jervis generates the final answer with thinking + spoken response
+5. Eternal KV diary persists attention state across turns
+6. Phantom Gate provides reversible memory (rotation-based forgetting)
+7. Elbàlor Neuron tracks causal relationships (Pearl rungs 1-3)
+8. All memory persists to disk (Eternal KV safetensors)
+
+### Hermes Agent Integration
+
+Jervis works as a custom OpenAI-compatible endpoint for Hermes Agent:
+- **Base URL:** `https://<your-server>/v1`
+- **Model ID:** `jervis-lite-4b`
+- **Context length:** 64,000 (reported in `/v1/models`)
+- Hermes handles: persistent memory (state.db), skills, multi-platform gateway
+- Jervis handles: reasoning, causal memory, complex attention, reversible memory
+
 ## Verified / not verified
 
 **Verified locally (this machine):**
