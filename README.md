@@ -373,7 +373,7 @@ previous run and was not updated during CMD-SFT.
 
 | Graft | Source | Status |
 |-------|--------|--------|
-| Phantom Gate | Original folder (pre-CMD-SFT) | Trained in earlier run |
+| Phantom Gate | Original folder (pre-CMD-SFT) | Trained in earlier run. Complex delta-rule memory (Vesper+Requiem): rotation-based forgetting (|R|=1), reversible memory, separate from QSA and Eternal KV. 4 branches, 291840/291840 non-zero. |
 | ArchD / Elbalor Neuron | Trained during CMD-SFT (neuron.* in checkpoint) | Also exists as archd_branch.pt from earlier run |
 
 ### Repeating Fix (Causal Neuron Hack + Generation Penalty)
