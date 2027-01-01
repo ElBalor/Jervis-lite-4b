@@ -6,7 +6,7 @@ sys.path.insert(0, '/kaggle/working/Jervis-lite-4b')
 
 ORIG_DIR = '/kaggle/input/datasets/hylelyaka/jervis-lite'
 CKPT_PATH = '/kaggle/input/notebooks/elbalor/jervis-lite-4b-vl/jervis-cmd-sft/jervis-lite-4b-checkpoint'
-WORKING_DIR = '/kaggle/input/datasets/hylelyaka/jervis-lite'  # Original model (has all .pt files)
+WORKING_DIR = '/kaggle/input/datasets/elbalor/jervis-lite-4b-final'  # Saved model (complete, all grafts)
 OUT_DIR = '/kaggle/working/jervis-lite-4b-final'
 
 from jervis.brain import build_brain
