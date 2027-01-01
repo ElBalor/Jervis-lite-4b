@@ -371,10 +371,15 @@ during CMD-SFT via the neuron.* keys in the checkpoint (128 keys). The separate
 archd_branch.pt file is a standalone save of the same neuron's weights from a
 previous run and was not updated during CMD-SFT.
 
+**UPDATE:** Separate archd_branch.pt loading is now DISABLED. The Elbalor Neuron
+inside the complex adapter (trained during CMD-SFT) provides all ArchD causal
+memory. The separate branches were untrained and caused unnecessary repetition.
+They will be re-enabled and trained during the next CMD-SFT run.
+
 | Graft | Source | Status |
 |-------|--------|--------|
 | Phantom Gate | Original folder (pre-CMD-SFT) | Trained in earlier run. Complex delta-rule memory (Vesper+Requiem): rotation-based forgetting (|R|=1), reversible memory, separate from QSA and Eternal KV. 4 branches, 291840/291840 non-zero. |
-| ArchD / Elbalor Neuron | Trained during CMD-SFT (neuron.* in checkpoint) | Also exists as archd_branch.pt from earlier run |
+| ArchD / Elbalor Neuron | Trained during CMD-SFT (neuron.* in checkpoint) | Separate archd_branch.pt DISABLED — untrained, caused looping. Will train in next CMD-SFT. |
 
 ### Repeating Fix (Causal Neuron Hack + Generation Penalty)
 

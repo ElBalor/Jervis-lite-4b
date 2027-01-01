@@ -659,16 +659,14 @@ class HFBrain:
         else:
             self.phantom_branches = []
 
-        # ArchD (Pearl Rungs 1-3) residual branch, from elbalor-neuron (pip).
-        archd_file = pathlib.Path(model_path) / "archd_branch.pt"
-        if archd_file.exists():
-            from elbalor import load_archd_branch
-            branches = load_archd_branch(self.model, model_path)
-            self.archd_branches = branches
-            print(f"[archd] {len(branches)} causal branches "
-                  f"re-attached", flush=True)
-        else:
-            self.archd_branches = []
+        # ArchD (Pearl Rungs 1-3) residual branch DISABLED.
+        # The Elbalor Neuron inside the complex adapter (trained during CMD-SFT)
+        # already provides ArchD/ArchD_STDP_Linear causal memory (C_obs, C_do,
+        # C_struct). Loading a separate archd_branch.pt adds redundant causal
+        # memory that was NOT trained during CMD-SFT and may cause conflicts.
+        # Re-enable when archd branches are trained during next CMD-SFT run.
+        self.archd_branches = []
+        print("[archd] DISABLED - relying on Elbalor Neuron inside complex adapter", flush=True)
 
         # Offload grafts to CPU to save GPU VRAM. The base model stays on GPU
         # (4-bit, fast). Grafts (complex64, 507M params) run on CPU.
