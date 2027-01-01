@@ -350,15 +350,31 @@ chunking, health/chat/thinking over real HTTP.
 | CMD-SFT (run 1) | 3,300 | 1e-6 | 1.27 -> 0.37 -> 2.07 | Degraded (LR too high) |
 | CMD-SFT (run 2) | 1,000 | 5e-7 | Stable | Complete |
 
-### What Was Trained
+### What Was Trained (CMD-SFT)
+
+CMD-SFT checkpoint contains ONLY these grafts (verified by check_checkpoint.py):
 
 | Graft | Trained Weight | Evidence |
 |-------|---------------|----------|
-| Born head (alpha) | 0.05 -> 0.0349 | Non-zero, shifted from init |
-| QSA complex adapter | 4 layers (32-35) | 100% non-zero in checkpoint |
-| Elbalor neuron (C_real) | 4096/4096 non-zero | Causal memory populated |
-| Phantom Gate | 4 branches, 291840/291840 non-zero | 100% trained |
-| ArchD | 4 branches, 6553600/6553600 non-zero | 100% trained |
+| Born head (alpha) | 0.05 -> 0.0349 | 4 keys in checkpoint (lm_head.down/up/alpha) |
+| QSA complex adapter | 4 layers (32-35) | 172 keys in checkpoint (adapter.*) |
+| Elbalor neuron (C_real) | 4096/4096 non-zero | 128 keys in checkpoint (neuron.*) |
+
+### What Was NOT Trained During CMD-SFT
+
+Phantom Gate was NOT in the CMD-SFT checkpoint. It was trained in a PREVIOUS
+training run and its .pt file comes from the original model folder.
+
+ArchD IS the Elbalor Neuron (ArchD_STDP_Linear is Architecture D of the Elbalor
+Neuron; ElbalorNeuron is the QSA-shaped wrapper). The Elbalor Neuron WAS trained
+during CMD-SFT via the neuron.* keys in the checkpoint (128 keys). The separate
+archd_branch.pt file is a standalone save of the same neuron's weights from a
+previous run and was not updated during CMD-SFT.
+
+| Graft | Source | Status |
+|-------|--------|--------|
+| Phantom Gate | Original folder (pre-CMD-SFT) | Trained in earlier run |
+| ArchD / Elbalor Neuron | Trained during CMD-SFT (neuron.* in checkpoint) | Also exists as archd_branch.pt from earlier run |
 
 ### Repeating Fix (Causal Neuron Hack + Generation Penalty)
 
