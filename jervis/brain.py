@@ -933,12 +933,6 @@ class HFBrain:
             return False
 
     def answer(self, query, history=None, image=None):
-        # Causal neuron hack: populate C_do before generating so the neuron
-        # "thinks" about the question and decides reply length + content.
-        try:
-            self.record_causal_intervention("question", query[:64])
-        except Exception:
-            pass
         messages = [{"role": "system", "content": getattr(self, "system_prompt", SYSTEM_PROMPT)}]
         for turn in (history or [])[-8:]:
             messages.append({"role": turn["role"], "content": turn["content"]})
