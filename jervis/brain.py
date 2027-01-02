@@ -947,7 +947,6 @@ class HFBrain:
                                       top_p=0.9,
                                       repetition_penalty=1.1,
                                       no_repeat_ngram_size=3,
-                                      no_repeat_ngram_size=3,
                                       pad_token_id=getattr(self.tok, "eos_token_id", None) or getattr(getattr(self.tok, "tokenizer", None), "eos_token_id", None))
         reply = self.tok.decode(out[0][ids["input_ids"].shape[-1]:],
                                 skip_special_tokens=True)
